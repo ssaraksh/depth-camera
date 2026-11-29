@@ -1,86 +1,146 @@
 // Depth-based lens blur (bokeh) on the GPU with WebGL.
-// For every output pixel we look at samples spread over the shape of the
-// aperture (circle, hexagon, heart, star...). A sample contributes if its own
-// circle of confusion is large enough to reach this pixel ("scatter as gather").
-// Bright samples get extra weight so highlights bloom into visible shapes.
+//
+// Three passes:
+//   1. Tile pass  : for small screen tiles, find the largest blur radius nearby.
+//                   That sets how far each pixel has to look for light.
+//   2. Blur pass  : at reduced resolution, every pixel gathers samples from a
+//                   disc around it. A sample adds light only if the pixel falls
+//                   inside that sample's own aperture shape (blades, roundness,
+//                   cat-eye), scaled by the sample's own blur size. Colours are
+//                   handled in linear light so highlights bloom like real bokeh.
+//   3. Composite  : at full resolution, sharp pixels stay sharp and blurred
+//                   areas take the blurred result.
+//
+// "Lens character" changes how light is spread inside each bokeh disc:
+//   rim   > 0 : bright outline (soap-bubble lenses like the Trioplan)
+//   rim   < 0 : bright centre, soft edge (apodization / "creamy" lenses)
+//   swirl > 0 : cat-eye discs toward the frame edges (swirly lenses like the Helios 44)
 
-const MAX_SAMPLES = 160;
+const N = 160;                // samples per pixel in the blur pass
+const BLUR_RES = 960;         // long side of the blur buffer in pixels
 
-// Aperture of a real lens: `blades` straight diaphragm blades, optionally
-// curved. roundness 0 = sharp polygon, 1 = perfect circle. Returns a point
-// test in the unit square [-1,1], with one polygon corner pointing up.
+// Aperture outline used by the on-screen preview. Same maths as the shader.
 export function aperture(blades, roundness) {
   if (blades < 3) return (x, y) => x * x + y * y <= 1;
   const seg = 2 * Math.PI / blades, half = seg / 2;
   return (x, y) => {
     const r = Math.hypot(x, y);
-    // Angle from straight up, folded into one blade segment and centred on its edge.
     const m = ((Math.atan2(x, -y) % seg) + seg) % seg - half;
-    const edge = Math.cos(half) / Math.cos(m);      // distance to the straight blade edge
-    // Rounded blades bulge from the straight edge toward the circle.
+    const edge = Math.cos(half) / Math.cos(m);
     return r <= edge + (1 - edge) * roundness;
   };
 }
 
-// Spread sample points evenly inside the shape (Vogel spiral, then filtered).
-function kernel(blades, roundness) {
-  const test = aperture(blades, roundness);
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  // Fill the unit disc with `total` spiral points and keep those inside the
-  // shape. Grow `total` until the shape holds about as many as the shader takes.
-  let best = null;
-  for (let total = 140; total < 1200; total += 20) {
-    const pts = [];
-    for (let i = 0; i < total; i++) {
-      const r = Math.sqrt((i + 0.5) / total), a = i * golden;
-      const x = r * Math.cos(a), y = r * Math.sin(a);
-      if (test(x, y)) pts.push(x, y);
-    }
-    if (pts.length / 2 > MAX_SAMPLES) break;
-    best = pts;
-  }
-  return new Float32Array(best);
-}
+export const CHARACTERS = {
+  modern: { rim: 0.15, swirl: 0 },     // clean, evenly lit discs
+  creamy: { rim: -0.85, swirl: 0 },    // soft-edged, smooth backgrounds
+  bubble: { rim: 0.9, swirl: 0 },      // bright-ringed soap bubbles
+  swirly: { rim: 0.35, swirl: 0.55 },  // cat-eye discs swirling around the centre
+};
 
+// ---------- Shaders ----------
 const VS = `attribute vec2 p; varying vec2 uv;
-void main(){ uv = p * 0.5 + 0.5; uv.y = 1.0 - uv.y; gl_Position = vec4(p, 0.0, 1.0); }`;
+void main(){ uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); gl_Position = vec4(p, 0.0, 1.0); }`;
 
-const FS = `precision highp float;
+// Passes that render into a texture compute at image position t = fb(uv), so
+// those textures end up stored in normal image order and are read with plain uv.
+const COMMON = `precision highp float;
 varying vec2 uv;
-uniform sampler2D img, dep;
-uniform vec2 res;           // output size in pixels
-uniform float focus;        // depth value that stays sharp (0..1)
-uniform float maxR;         // largest blur radius in pixels
-uniform float hi;           // highlight boost
-uniform int n;              // number of kernel points
-uniform vec2 pts[${MAX_SAMPLES}];
+vec2 fb(vec2 t){ return vec2(t.x, 1.0 - t.y); }
+`;
 
-float coc(float d){ return abs(d - focus) * maxR; }
+const TILE_FS = COMMON + `
+uniform sampler2D dep;
+uniform vec2 res;        // blur buffer size (px)
+uniform float maxR, focus, tile;
+void main(){
+  vec2 c = fb(uv) * res;
+  float half_ = tile * 0.5 + maxR;
+  float m = 0.0;
+  for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) {
+    vec2 q = c + (vec2(float(i), float(j)) / 7.0 * 2.0 - 1.0) * half_;
+    m = max(m, abs(texture2D(dep, clamp(q / res, 0.0, 1.0)).r - focus));
+  }
+  gl_FragColor = vec4(m, 0.0, 0.0, 1.0);
+}`;
+
+const BLUR_FS = COMMON + `
+uniform sampler2D img, dep, tiles;
+uniform vec2 res;
+uniform float maxR, focus, hi, blades, roundness, rim, swirl;
+
+// Distance from centre to the aperture edge in direction pn (unit disc = 1).
+float edgeR(vec2 pn){
+  if (blades < 2.5) return 1.0;
+  float seg = 6.2831853 / blades;
+  float m = mod(atan(pn.x, -pn.y), seg) - seg * 0.5;
+  float e = cos(seg * 0.5) / cos(m);
+  return e + (1.0 - e) * roundness;
+}
+float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
 
 void main(){
-  float d0 = texture2D(dep, uv).r;
-  float c0 = coc(d0);
-  vec4 acc = vec4(0.0);
-  for (int i = 0; i < ${MAX_SAMPLES}; i++) {
-    if (i >= n) break;
-    vec2 off = pts[i] * maxR;
-    // Minus: a bright point at P spreads to P + shape, so pixel X gathers from X - shape.
-    vec2 s = uv - off / res;
+  vec2 t = fb(uv);
+  float d0 = texture2D(dep, t).r;
+  float c0 = abs(d0 - focus) * maxR;
+  float R = max(texture2D(tiles, t).r * maxR, c0);
+  vec3 col0 = texture2D(img, t).rgb;
+  if (R < 0.5) { gl_FragColor = vec4(col0, 0.0); return; }
+
+  // Random rotation of the sampling spiral per pixel turns sampling patterns
+  // into fine, film-like grain instead of visible dots.
+  float rot = hash(t * res) * 6.2831853;
+  float w0 = 1.0 / max(c0 * c0, 0.25);
+  vec4 acc = vec4(lin(col0) * w0, w0);
+  float cocSum = c0 * w0;
+
+  for (int i = 0; i < ${N}; i++) {
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / ${N}.0);
+    float a = fi * 2.3999632 + rot;
+    vec2 off = vec2(cos(a), sin(a)) * r * R;
+    vec2 s = t - off / res;
     float ds = texture2D(dep, s).r;
-    float cs = coc(ds);
-    // A sample behind an in-focus pixel must not smear over it.
-    if (ds < d0) cs = min(cs, c0);
-    float dist = length(off);
-    float cover = clamp(cs - dist + 1.0, 0.0, 1.0);       // does its disc reach us?
-    vec3 col = texture2D(img, s).rgb;
-    float lum = dot(col, vec3(0.299, 0.587, 0.114));
-    float w = cover / max(cs * cs, 1.0) * (1.0 + hi * pow(lum, 8.0) * 12.0);
-    acc += vec4(col * w, w);
+    float cs = abs(ds - focus) * maxR;
+    if (ds < d0) cs = min(cs, c0);          // background never covers a nearer pixel
+    if (cs < 0.5) continue;
+
+    // Where does this pixel sit inside the sample's own bokeh disc?
+    vec2 pn = off / cs;
+    float rr = length(pn);
+    float e = edgeR(pn);
+    float cover = clamp((e - rr) * cs + 0.5, 0.0, 1.0);
+    // Cat-eye: the disc is clipped by a second circle shifted toward the frame centre.
+    vec2 q = (s - 0.5) * 2.0;
+    cover *= clamp((1.0 - length(pn + q * swirl)) * cs + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) continue;
+
+    float rp = rr / e;
+    float shade = max(0.05, 1.0 + rim * (2.0 * rp * rp - 1.0));
+    float w = cover * shade / (cs * cs);
+
+    vec3 c = lin(texture2D(img, s).rgb);
+    // Clipped highlights were brighter than the sensor could record: give them back energy.
+    float peak = max(c.r, max(c.g, c.b));
+    // Only near-clipped pixels (about 245+ of 255) are boosted, so white walls and paper stay put.
+    c *= 1.0 + hi * 4.0 * smoothstep(0.85, 1.0, peak);
+    acc += vec4(c * w, w);
+    cocSum += cs * w;
   }
-  vec3 self = texture2D(img, uv).rgb;
-  float ws = 1.0 / max(c0 * c0, 1.0);
-  acc += vec4(self * ws, ws);
-  gl_FragColor = vec4(acc.rgb / acc.a, 1.0);
+  vec3 outc = pow(clamp(acc.rgb / acc.a, 0.0, 1.0), vec3(1.0 / 2.2));
+  gl_FragColor = vec4(outc, clamp(cocSum / acc.a / maxR, 0.0, 1.0));
+}`;
+
+const COMP_FS = COMMON + `
+uniform sampler2D img, dep, blur;
+uniform float maxR, focus;     // maxR in output pixels
+void main(){
+  vec3 sharp = texture2D(img, uv).rgb;
+  vec4 b = texture2D(blur, uv);
+  float c0 = abs(texture2D(dep, uv).r - focus) * maxR;
+  float m = smoothstep(0.7, 3.0, max(c0, b.a * maxR));
+  gl_FragColor = vec4(mix(sharp, b.rgb, m), 1.0);
 }`;
 
 export class Bokeh {
@@ -88,71 +148,110 @@ export class Bokeh {
     this.canvas = document.createElement('canvas');
     const gl = this.gl = this.canvas.getContext('webgl', { preserveDrawingBuffer: true, premultipliedAlpha: false });
     if (!gl) throw Error('WebGL not available');
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    this.tile = this.program(TILE_FS);
+    this.blurP = this.program(BLUR_FS);
+    this.comp = this.program(COMP_FS);
+    this.fullTex = this.texture(); this.smallTex = this.texture(); this.depTex = this.texture();
+  }
+
+  program(fs) {
+    const gl = this.gl;
     const sh = (type, src) => {
       const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
       return s;
     };
-    const pr = this.prog = gl.createProgram();
-    gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+    const pr = gl.createProgram();
+    gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, fs));
     gl.linkProgram(pr);
     if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(pr));
-    gl.useProgram(pr);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(pr, 'p');
-    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    this.u = name => gl.getUniformLocation(pr, name);
-    this.imgTex = this.tex(0); this.depTex = this.tex(1);
-    gl.uniform1i(this.u('img'), 0); gl.uniform1i(this.u('dep'), 1);
-    this.shapeName = null;
+    const loc = {};
+    const n = gl.getProgramParameter(pr, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) { const u = gl.getActiveUniform(pr, i).name; loc[u] = gl.getUniformLocation(pr, u); }
+    return { pr, loc, attr: gl.getAttribLocation(pr, 'p') };
   }
 
-  tex(unit) {
+  texture() {
     const gl = this.gl, t = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
-    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
+  }
+
+  // A texture we can render into.
+  target(w, h) {
+    const gl = this.gl, tex = this.texture();
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex, fbo, w, h };
   }
 
   // Upload a new photo (canvas) and its depth map (Float32 0..1, w x h).
   setImage(photo, depth, w, h) {
     const gl = this.gl;
-    // Keep the output at a size every iPhone GPU handles comfortably.
-    const s = Math.min(1, 3000 / Math.max(photo.width, photo.height));
-    this.canvas.width = Math.round(photo.width * s); this.canvas.height = Math.round(photo.height * s);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.imgTex);
+    const so = Math.min(1, 3000 / Math.max(photo.width, photo.height));
+    this.canvas.width = Math.round(photo.width * so); this.canvas.height = Math.round(photo.height * so);
+    const sb = Math.min(1, BLUR_RES / Math.max(photo.width, photo.height));
+    const bw = Math.round(photo.width * sb), bh = Math.round(photo.height * sb);
+
+    // Downscaled copy for the blur pass (the browser filters it nicely).
+    const small = document.createElement('canvas'); small.width = bw; small.height = bh;
+    const sc = small.getContext('2d'); sc.imageSmoothingQuality = 'high'; sc.drawImage(photo, 0, 0, bw, bh);
+
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.fullTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, photo);
+    gl.bindTexture(gl.TEXTURE_2D, this.smallTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, small);
     const bytes = new Uint8Array(w * h);
     for (let i = 0; i < bytes.length; i++) bytes[i] = depth[i] * 255;
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.depTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.depTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, w, h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes);
+
+    this.tileSize = 16;
+    this.tiles = this.target(Math.ceil(bw / this.tileSize), Math.ceil(bh / this.tileSize));
+    this.blurT = this.target(bw, bh);
   }
 
-  // amount: 0..1 slider value, focus: depth 0..1, blades: 0 (circle) or 3..16,
-  // roundness: 0..1 blade curvature.
-  render(amount, focus, blades, roundness, highlights = 1) {
-    const shape = blades + ':' + roundness;
-    const gl = this.gl, W = this.canvas.width, H = this.canvas.height;
-    if (shape !== this.shapeName) {
-      const k = kernel(blades, roundness);
-      gl.uniform2fv(this.u('pts'), padded(k));
-      gl.uniform1i(this.u('n'), k.length / 2);
-      this.shapeName = shape;
+  draw(prog, target, textures, uniforms) {
+    const gl = this.gl;
+    gl.useProgram(prog.pr);
+    gl.enableVertexAttribArray(prog.attr);
+    gl.vertexAttribPointer(prog.attr, 2, gl.FLOAT, false, 0, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fbo : null);
+    gl.viewport(0, 0, target ? target.w : this.canvas.width, target ? target.h : this.canvas.height);
+    Object.entries(textures).forEach(([name, tex], i) => {
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(prog.loc[name], i);
+    });
+    for (const [name, v] of Object.entries(uniforms)) {
+      if (!(name in prog.loc)) continue;
+      Array.isArray(v) ? gl.uniform2f(prog.loc[name], v[0], v[1]) : gl.uniform1f(prog.loc[name], v);
     }
-    gl.viewport(0, 0, W, H);
-    gl.uniform2f(this.u('res'), W, H);
-    gl.uniform1f(this.u('focus'), focus);
-    gl.uniform1f(this.u('maxR'), amount * Math.max(W, H) * 0.035);
-    gl.uniform1f(this.u('hi'), highlights);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  // amount 0..1, focus depth 0..1, blades 0 or 3..16, roundness 0..1,
+  // highlights 0..3, character: one of CHARACTERS.
+  render(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern) {
+    const b = this.blurT, frac = amount * 0.06;      // largest blur = 6% of the long side
+    const maxRb = frac * Math.max(b.w, b.h);
+    const common = { focus, res: [b.w, b.h], maxR: maxRb };
+    this.draw(this.tile, this.tiles, { dep: this.depTex }, { ...common, tile: this.tileSize });
+    this.draw(this.blurP, b, { img: this.smallTex, dep: this.depTex, tiles: this.tiles.tex }, {
+      ...common, hi: highlights, blades, roundness, rim: character.rim, swirl: character.swirl,
+    });
+    this.draw(this.comp, null, { img: this.fullTex, dep: this.depTex, blur: b.tex }, {
+      focus, maxR: frac * Math.max(this.canvas.width, this.canvas.height),
+    });
     return this.canvas;
   }
 }
-
-function padded(k) {
-  const a = new Float32Array(MAX_SAMPLES * 2); a.set(k); return a;
-}
-

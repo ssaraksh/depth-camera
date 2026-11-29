@@ -2,7 +2,7 @@
 // has one, otherwise estimate depth with an on-device AI model.
 import { depthHEIC } from './heic.js';
 import { depthJPEG } from './jpeg.js';
-import { Bokeh, aperture } from './bokeh.js';
+import { Bokeh, aperture, CHARACTERS } from './bokeh.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), ctx = view.getContext('2d');
@@ -20,6 +20,7 @@ let model = null;
 let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
 let bokeh = null, bokehDirty = true;                 // WebGL lens blur, re-upload when photo/depth change
 let focus = 0.5;                                     // focus depth (0..1)
+let lensChar = 'modern';                             // bokeh rendering style, see CHARACTERS
 
 // ---------- Small UI helpers ----------
 let toastTimer;
@@ -287,7 +288,7 @@ function drawBokeh() {
   try {
     bokeh ||= new Bokeh();
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'));
+    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
     ctx.drawImage(out, 0, 0, view.width, view.height);
   } catch (e) {
     ctx.drawImage(photo, 0, 0);
@@ -387,6 +388,11 @@ function updateIris() {
   $('irisPath').setAttribute('d', d + 'Z');
   scheduleRender();
 }
+document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
+  lensChar = b.dataset.char;
+  document.querySelectorAll('[data-char]').forEach(x => x.classList.toggle('on', x === b));
+  scheduleRender();
+});
 $('blades').oninput = updateIris;
 $('roundness').oninput = updateIris;
 updateIris();

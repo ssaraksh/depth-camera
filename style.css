@@ -129,3 +129,5 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 #focusRing { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border: 1.5px solid var(--accent);
   border-radius: 8px; pointer-events: none; z-index: 5; opacity: 0; transition: opacity .6s; }
 #focusRing.show { opacity: 1; transition: none; }
+.lensChar { margin: 0 0 8px; }
+.lensChar button { font-size: 12px; padding: 6px 0; }
