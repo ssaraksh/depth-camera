@@ -1,6 +1,9 @@
 // Depth-based lens blur (bokeh) on the GPU with WebGL.
 //
 // Three passes:
+//   0. Refine     : once per photo, upscale the low-resolution depth map with
+//                   the photo as a guide (joint bilateral upsampling), so depth
+//                   edges follow the real object outlines instead of being smeared.
 //   1. Tile pass  : for small screen tiles, find the largest blur radius nearby.
 //                   That sets how far each pixel has to look for light.
 //   2. Blur pass  : at reduced resolution, every pixel gathers samples from a
@@ -18,6 +21,7 @@
 
 const N = 160;                // samples per pixel in the blur pass
 const BLUR_RES = 960;         // long side of the blur buffer in pixels
+const REFINE_RES = 2048;      // long side of the edge-refined depth map
 
 // Aperture outline used by the on-screen preview. Same maths as the shader.
 export function aperture(blades, roundness) {
@@ -62,6 +66,30 @@ void main(){
     m = max(m, abs(texture2D(dep, clamp(q / res, 0.0, 1.0)).r - focus));
   }
   gl_FragColor = vec4(m, 0.0, 0.0, 1.0);
+}`;
+
+const REFINE_FS = COMMON + `
+uniform sampler2D dep, img, small;
+uniform vec2 lowRes;        // depth map size in texels
+void main(){
+  vec2 t = fb(uv);
+  vec3 c0 = texture2D(img, t).rgb;          // colour of this pixel at full detail
+  vec2 p = t * lowRes - 0.5;
+  vec2 base = floor(p);
+  float acc = 0.0, wsum = 0.0;
+  // 6x6 neighbouring depth texels. Each one counts more when it is close and
+  // when the photo colour there matches this pixel's colour (same object).
+  for (int j = -2; j <= 3; j++) for (int i = -2; i <= 3; i++) {
+    vec2 k = base + vec2(float(i), float(j));
+    vec2 q = (k + 0.5) / lowRes;
+    vec2 dd = k - p;
+    float ws = exp(-dot(dd, dd) / 2.88);                 // spatial, sigma 1.2 texels
+    vec3 dc = texture2D(small, q).rgb - c0;
+    float wr = exp(-dot(dc, dc) / 0.0128);               // colour, sigma 0.08
+    float w = ws * wr + 1e-5;
+    acc += texture2D(dep, q).r * w; wsum += w;
+  }
+  gl_FragColor = vec4(acc / wsum, 0.0, 0.0, 1.0);
 }`;
 
 const BLUR_FS = COMMON + `
@@ -153,6 +181,7 @@ export class Bokeh {
     this.tile = this.program(TILE_FS);
     this.blurP = this.program(BLUR_FS);
     this.comp = this.program(COMP_FS);
+    this.refine = this.program(REFINE_FS);
     this.fullTex = this.texture(); this.smallTex = this.texture(); this.depTex = this.texture();
   }
 
@@ -217,6 +246,11 @@ export class Bokeh {
     this.tileSize = 16;
     this.tiles = this.target(Math.ceil(bw / this.tileSize), Math.ceil(bh / this.tileSize));
     this.blurT = this.target(bw, bh);
+
+    // Edge-aware upsampled depth, computed once here because it does not depend on focus.
+    const sr = Math.min(1, REFINE_RES / Math.max(photo.width, photo.height));
+    this.refT = this.target(Math.round(photo.width * sr), Math.round(photo.height * sr));
+    this.draw(this.refine, this.refT, { dep: this.depTex, img: this.fullTex, small: this.smallTex }, { lowRes: [w, h] });
   }
 
   draw(prog, target, textures, uniforms) {
@@ -245,11 +279,11 @@ export class Bokeh {
     const b = this.blurT, frac = amount * 0.06;      // largest blur = 6% of the long side
     const maxRb = frac * Math.max(b.w, b.h);
     const common = { focus, res: [b.w, b.h], maxR: maxRb };
-    this.draw(this.tile, this.tiles, { dep: this.depTex }, { ...common, tile: this.tileSize });
-    this.draw(this.blurP, b, { img: this.smallTex, dep: this.depTex, tiles: this.tiles.tex }, {
+    this.draw(this.tile, this.tiles, { dep: this.refT.tex }, { ...common, tile: this.tileSize });
+    this.draw(this.blurP, b, { img: this.smallTex, dep: this.refT.tex, tiles: this.tiles.tex }, {
       ...common, hi: highlights, blades, roundness, rim: character.rim, swirl: character.swirl,
     });
-    this.draw(this.comp, null, { img: this.fullTex, dep: this.depTex, blur: b.tex }, {
+    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: b.tex }, {
       focus, maxR: frac * Math.max(this.canvas.width, this.canvas.height),
     });
     return this.canvas;
