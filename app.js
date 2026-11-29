@@ -287,7 +287,7 @@ function drawBokeh() {
   try {
     bokeh ||= new Bokeh();
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    const out = bokeh.render(num('aperture'), focus, num('blades'), num('roundness'), num('glow'));
+    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'));
     ctx.drawImage(out, 0, 0, view.width, view.height);
   } catch (e) {
     ctx.drawImage(photo, 0, 0);
@@ -361,12 +361,22 @@ view.addEventListener('pointerup', () => drag = null);
 view.addEventListener('pointercancel', () => drag = null);
 
 // Adjust sheet controls.
-$('aperture').oninput = scheduleRender;
+$('aperture').oninput = () => updateIris();
 // Blade controls: update the labels, the little aperture preview, and the render.
+// Like a real lens: wide open the blades are pulled back and the opening is a
+// circle; stopping down brings the blade edges in, so the polygon appears.
+// The Roundness slider sets how curved the blades themselves are.
+// Rounded to 0.02 so the shader kernel is only rebuilt when the shape visibly changes.
+function irisRoundness() {
+  const blade = num('roundness'), open = num('aperture');
+  const r = blade + (1 - blade) * open ** 3;
+  return Math.round(r * 50) / 50;
+}
+
 function updateIris() {
-  const n = num('blades'), round = num('roundness'), test = aperture(n, round);
+  const n = num('blades'), round = irisRoundness(), test = aperture(n, round);
   $('bladesOut').textContent = n;
-  $('roundOut').textContent = Math.round(round * 100) + '%';
+  $('roundOut').textContent = Math.round(num('roundness') * 100) + '%';
   // Trace the aperture outline by marching outward along 180 rays.
   let d = '';
   for (let i = 0; i < 180; i++) {
