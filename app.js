@@ -2,7 +2,7 @@
 // has one, otherwise estimate depth with an on-device AI model.
 import { depthHEIC } from './heic.js';
 import { depthJPEG } from './jpeg.js';
-import { Bokeh } from './bokeh.js';
+import { Bokeh, aperture } from './bokeh.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), ctx = view.getContext('2d');
@@ -19,7 +19,7 @@ let depthImg = null;                                 // cached colourised depth 
 let model = null;
 let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
 let bokeh = null, bokehDirty = true;                 // WebGL lens blur, re-upload when photo/depth change
-let focus = 0.5, shape = 'circle';                   // focus depth (0..1) and aperture shape
+let focus = 0.5;                                     // focus depth (0..1)
 
 // ---------- Small UI helpers ----------
 let toastTimer;
@@ -287,7 +287,7 @@ function drawBokeh() {
   try {
     bokeh ||= new Bokeh();
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    const out = bokeh.render(num('aperture'), focus, shape, num('glow'));
+    const out = bokeh.render(num('aperture'), focus, num('blades'), num('roundness'), num('glow'));
     ctx.drawImage(out, 0, 0, view.width, view.height);
   } catch (e) {
     ctx.drawImage(photo, 0, 0);
@@ -362,11 +362,25 @@ view.addEventListener('pointercancel', () => drag = null);
 
 // Adjust sheet controls.
 $('aperture').oninput = scheduleRender;
-document.querySelectorAll('[data-shape]').forEach(b => b.onclick = () => {
-  shape = b.dataset.shape;
-  document.querySelectorAll('[data-shape]').forEach(x => x.classList.toggle('on', x === b));
-  render();
-});
+// Blade controls: update the labels, the little aperture preview, and the render.
+function updateIris() {
+  const n = num('blades'), round = num('roundness'), test = aperture(n, round);
+  $('bladesOut').textContent = n;
+  $('roundOut').textContent = Math.round(round * 100) + '%';
+  // Trace the aperture outline by marching outward along 180 rays.
+  let d = '';
+  for (let i = 0; i < 180; i++) {
+    const a = i / 180 * 2 * Math.PI, dx = Math.sin(a), dy = -Math.cos(a);
+    let r = 0; while (r < 1 && test(dx * (r + 0.01), dy * (r + 0.01))) r += 0.01;
+    d += (i ? 'L' : 'M') + (dx * r).toFixed(3) + ' ' + (dy * r).toFixed(3);
+  }
+  $('irisPath').setAttribute('d', d + 'Z');
+  scheduleRender();
+}
+$('blades').oninput = updateIris;
+$('roundness').oninput = updateIris;
+updateIris();
+
 for (const id of ['contrast', 'opacity', 'relief', 'glow']) {
   $(id).oninput = () => {
     $(id + 'Out').textContent = num(id).toFixed(2);

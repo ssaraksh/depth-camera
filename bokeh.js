@@ -6,34 +6,25 @@
 
 const MAX_SAMPLES = 160;
 
-// Point tests for each aperture shape, in a unit square [-1,1].
-const shapes = {
-  circle: (x, y) => x * x + y * y <= 1,
-  hexagon: (x, y) => {
-    const ax = Math.abs(x), ay = Math.abs(y);
-    return ay <= 0.866 && ay * 0.5 + ax * 0.866 <= 0.866;
-  },
-  heart: (x, y) => {
-    // Classic implicit heart curve, flipped so the point is at the bottom.
-    const X = x * 1.15, Y = -y * 1.15 + 0.25;
-    const a = X * X + Y * Y - 1;
-    return a * a * a - X * X * Y * Y * Y <= 0;
-  },
-  star: (x, y) => {
-    // Five-pointed star with straight edges: fold the angle into one half-arm,
-    // then compare the radius with the edge running from tip (r=1) to valley.
-    const r = Math.hypot(x, y), k = Math.PI / 5, inner = 0.45;
-    let m = ((Math.atan2(x, -y) % (2 * k)) + 2 * k) % (2 * k);
-    if (m > k) m = 2 * k - m;
-    const bx = inner * Math.cos(k), by = inner * Math.sin(k);
-    return r <= 1 / (Math.cos(m) - Math.sin(m) * (bx - 1) / by);
-  },
-  cateye: (x, y) => x * x + y * y <= 1 && (x - 0.45) * (x - 0.45) + y * y <= 1,
-};
+// Aperture of a real lens: `blades` straight diaphragm blades, optionally
+// curved. roundness 0 = sharp polygon, 1 = perfect circle. Returns a point
+// test in the unit square [-1,1], with one polygon corner pointing up.
+export function aperture(blades, roundness) {
+  if (blades < 3) return (x, y) => x * x + y * y <= 1;
+  const seg = 2 * Math.PI / blades, half = seg / 2;
+  return (x, y) => {
+    const r = Math.hypot(x, y);
+    // Angle from straight up, folded into one blade segment and centred on its edge.
+    const m = ((Math.atan2(x, -y) % seg) + seg) % seg - half;
+    const edge = Math.cos(half) / Math.cos(m);      // distance to the straight blade edge
+    // Rounded blades bulge from the straight edge toward the circle.
+    return r <= edge + (1 - edge) * roundness;
+  };
+}
 
 // Spread sample points evenly inside the shape (Vogel spiral, then filtered).
-function kernel(name) {
-  const test = shapes[name] || shapes.circle;
+function kernel(blades, roundness) {
+  const test = aperture(blades, roundness);
   const golden = Math.PI * (3 - Math.sqrt(5));
   // Fill the unit disc with `total` spiral points and keep those inside the
   // shape. Grow `total` until the shape holds about as many as the shader takes.
@@ -140,11 +131,13 @@ export class Bokeh {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, w, h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, bytes);
   }
 
-  // amount: 0..1 slider value, focus: depth 0..1, shape: key of `shapes`.
-  render(amount, focus, shape, highlights = 1) {
+  // amount: 0..1 slider value, focus: depth 0..1, blades: 0 (circle) or 3..16,
+  // roundness: 0..1 blade curvature.
+  render(amount, focus, blades, roundness, highlights = 1) {
+    const shape = blades + ':' + roundness;
     const gl = this.gl, W = this.canvas.width, H = this.canvas.height;
     if (shape !== this.shapeName) {
-      const k = kernel(shape);
+      const k = kernel(blades, roundness);
       gl.uniform2fv(this.u('pts'), padded(k));
       gl.uniform1i(this.u('n'), k.length / 2);
       this.shapeName = shape;
@@ -163,4 +156,3 @@ function padded(k) {
   const a = new Float32Array(MAX_SAMPLES * 2); a.set(k); return a;
 }
 
-export const SHAPES = ['circle', 'hexagon', 'heart', 'star', 'cateye'];

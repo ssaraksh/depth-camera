@@ -43,12 +43,15 @@
   <footer id="dock">
     <!-- Bokeh controls, shown in Bokeh mode. Tap the photo to choose the focus point. -->
     <div id="bokehBar" hidden>
-      <div class="shapes" id="shapes">
-        <button data-shape="circle" class="on" aria-label="Circle"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
-        <button data-shape="hexagon" aria-label="Hexagon"><svg viewBox="0 0 24 24"><path d="M7.4 4h9.2l4.6 8-4.6 8H7.4L2.8 12z"/></svg></button>
-        <button data-shape="heart" aria-label="Heart"><svg viewBox="0 0 24 24"><path d="M12 20s-8-5-8-11a4.5 4.5 0 018-2.5A4.5 4.5 0 0120 9c0 6-8 11-8 11z"/></svg></button>
-        <button data-shape="star" aria-label="Star"><svg viewBox="0 0 24 24"><path d="M12 3l2.6 6 6.4.6-4.9 4.2 1.5 6.3L12 16.8 6.4 20.1l1.5-6.3L3 9.6 9.4 9z"/></svg></button>
-        <button data-shape="cateye" aria-label="Cat eye"><svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 010 16 9 9 0 000-16z"/></svg></button>
+      <!-- Lens diaphragm: blade count and blade curvature, with a live preview -->
+      <div class="lensRow">
+        <svg id="irisPreview" viewBox="-1.1 -1.1 2.2 2.2"><path id="irisPath"/></svg>
+        <div class="lensSliders">
+          <label class="mini">Blades <output id="bladesOut">7</output>
+            <input id="blades" type="range" min="3" max="16" step="1" value="7"></label>
+          <label class="mini">Roundness <output id="roundOut">40%</output>
+            <input id="roundness" type="range" min="0" max="1" step="0.05" value="0.4"></label>
+        </div>
       </div>
       <div class="slide">
         <span>f/16</span>
