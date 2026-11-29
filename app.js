@@ -17,6 +17,8 @@ let source = '';                                     // 'embedded' | 'ai'
 let mode = 'depth', cmap = 'turbo';
 let depthImg = null;                                 // cached colourised depth canvas
 let model = null;
+let photoData = null;                                // cached RGBA of the photo, for the 3D view
+let fullRes = false;                                 // true while rendering an export at full size
 let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
 let bokeh = null, bokehDirty = true;                 // WebGL lens blur, re-upload when photo/depth change
 let focus = 0.5;                                     // focus depth (0..1)
@@ -78,9 +80,15 @@ async function startCamera() {
   stopCamera();
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: facing }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+      video: { facingMode: { ideal: facing }, width: { ideal: 4032 }, height: { ideal: 3024 } },
       audio: false,
     });
+    // Then ask for the largest frame this camera supports (Safari reports it via getCapabilities).
+    const track = stream.getVideoTracks()[0], cap = track.getCapabilities?.();
+    if (cap?.width?.max) {
+      try { await track.applyConstraints({ width: { ideal: cap.width.max }, height: { ideal: cap.height.max } }); }
+      catch (e) { console.warn('max resolution not applied', e); }
+    }
     video.srcObject = stream;
     await video.play();
     video.hidden = false; view.hidden = true;
@@ -100,9 +108,15 @@ $('close').onclick = () => {
   startCamera();
 };
 
+// iOS Safari refuses canvases above ~16.7 million pixels, so 24/48 MP photos are
+// scaled to just under that. 12 MP iPhone photos stay at full resolution.
+const MAX_AREA = 16_000_000;
 function loadPhoto(src, w, h) {
+  const k = Math.min(1, Math.sqrt(MAX_AREA / (w * h)));
+  w = Math.round(w * k); h = Math.round(h * k);
   photo.width = w; photo.height = h;
   pctx.drawImage(src, 0, 0, w, h);
+  photoData = null;
   hasPhoto = true; depth = null; depthImg = null; bokehDirty = true;
   stopCamera();
   view.hidden = false;
@@ -271,10 +285,14 @@ document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(
 
 function render() {
   if (!hasPhoto) return;
-  view.width = photo.width; view.height = photo.height;
+  // Preview at screen resolution (fast); exports set fullRes for the photo's own size.
+  const screenPx = Math.min(2560, Math.max(innerWidth, innerHeight) * (devicePixelRatio || 1));
+  const s = fullRes ? 1 : Math.min(1, screenPx / Math.max(photo.width, photo.height));
+  view.width = Math.round(photo.width * s); view.height = Math.round(photo.height * s);
   if (mode === 'cloud' && depth) return drawCloud();
   if (mode === 'bokeh' && depth) return drawBokeh();
-  ctx.drawImage(photo, 0, 0);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(photo, 0, 0, view.width, view.height);
   if (!depth || mode === 'rgb') return;
   depthImg ||= buildDepthImage();
   ctx.globalAlpha = mode === 'blend' ? num('opacity') : 1;
@@ -288,10 +306,10 @@ function drawBokeh() {
   try {
     bokeh ||= new Bokeh();
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
+    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar], view.width, view.height);
     ctx.drawImage(out, 0, 0, view.width, view.height);
   } catch (e) {
-    ctx.drawImage(photo, 0, 0);
+    ctx.drawImage(photo, 0, 0, view.width, view.height);
     toast('Bokeh needs WebGL: ' + e.message);
   }
 }
@@ -313,7 +331,8 @@ function tapToImage(e) {
 function drawCloud() {
   const w = view.width, h = view.height;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
-  const rgb = pctx.getImageData(0, 0, w, h).data;
+  photoData ||= pctx.getImageData(0, 0, photo.width, photo.height).data;
+  const rgb = photoData, pw = photo.width, ph = photo.height;
   const step = Math.max(1, Math.ceil(Math.max(dw, dh) / 220));
   const relief = num('relief') * 0.5;
   const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
@@ -324,7 +343,7 @@ function drawCloud() {
     const x1 = X * cy + Z * sy, z1 = Z * cy - X * sy;              // yaw around Y
     const y2 = Y * cp - z1 * sp, z2 = z1 * cp + Y * sp;            // pitch around X
     const persp = scale / (1.6 - z2);
-    const src = (Math.min(h - 1, (y / dh * h) | 0) * w + Math.min(w - 1, (x / dw * w) | 0)) * 4;
+    const src = (Math.min(ph - 1, (y / dh * ph) | 0) * pw + Math.min(pw - 1, (x / dw * pw) | 0)) * 4;
     pts.push([x1 * persp + w / 2, y2 * persp + h / 2, z2, src]);
   }
   pts.sort((a, b) => a[2] - b[2]);
@@ -424,10 +443,23 @@ async function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
+// Re-render the current view at the photo's full resolution, save it, then go back to preview size.
+function exportView(type, ext) {
+  toast('Rendering full resolution…', 0);
+  fullRes = true; render();
+  const w = view.width, h = view.height;
+  view.toBlob(b => {
+    fullRes = false; render();
+    toast(`Saved ${w}×${h}`);
+    save(b, `${mode}-${stamp()}.${ext}`);
+  }, type, 0.95);
+}
+
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 const savers = {
   photo: () => photo.toBlob(b => save(b, `photo-${stamp()}.jpg`), 'image/jpeg', 0.95),
-  view: () => view.toBlob(b => save(b, `view-${stamp()}.png`), 'image/png'),
+  viewJpg: () => exportView('image/jpeg', 'jpg'),
+  viewPng: () => exportView('image/png', 'png'),
   png16: () => save(png16(), `${source}-depth-${stamp()}.png`),
   exr: () => save(exr(), `${source}-depth-${stamp()}.exr`),
 };

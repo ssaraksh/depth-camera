@@ -197,8 +197,6 @@ export class Bokeh {
   // Upload a new photo (canvas) and its depth map (Float32 0..1, w x h).
   setImage(photo, depth, w, h) {
     const gl = this.gl;
-    const so = Math.min(1, 3000 / Math.max(photo.width, photo.height));
-    this.canvas.width = Math.round(photo.width * so); this.canvas.height = Math.round(photo.height * so);
     const sb = Math.min(1, BLUR_RES / Math.max(photo.width, photo.height));
     const bw = Math.round(photo.width * sb), bh = Math.round(photo.height * sb);
 
@@ -241,7 +239,9 @@ export class Bokeh {
 
   // amount 0..1, focus depth 0..1, blades 0 or 3..16, roundness 0..1,
   // highlights 0..3, character: one of CHARACTERS.
-  render(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern) {
+  // outW x outH: output size (screen size for preview, photo size for export).
+  render(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern, outW, outH) {
+    if (this.canvas.width !== outW || this.canvas.height !== outH) { this.canvas.width = outW; this.canvas.height = outH; }
     const b = this.blurT, frac = amount * 0.06;      // largest blur = 6% of the long side
     const maxRb = frac * Math.max(b.w, b.h);
     const common = { focus, res: [b.w, b.h], maxR: maxRb };
