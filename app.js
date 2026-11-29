@@ -1,30 +1,409 @@
-import {depthHEIC} from './heic.js';
-const $=id=>document.getElementById(id), video=$('video'), view=$('view'), ctx=view.getContext('2d'), photo=document.createElement('canvas'), pc=photo.getContext('2d');
-let stream, facing='environment', model, depth, dw,dh, mode='rgb', busy=false;
-const status=s=>$('status').textContent=s;
-function buttons(){ $('capture').disabled=busy||!stream; $('flip').disabled=busy||!stream; $('camera').disabled=busy; $('file').disabled=busy; $('estimate').disabled=busy||!photo.width||!hasPhoto; $('rgb').disabled=!hasPhoto; $('png').disabled=$('exr').disabled=busy||!depth; }
-let hasPhoto=false, sourceType='ai';
-async function decodeBlob(blob){const url=URL.createObjectURL(blob);try{const im=new Image();im.src=url;await im.decode();return im}finally{URL.revokeObjectURL(url)}}
-function stop(){stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;video.hidden=true;buttons();}
-async function start(){try{stop();stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1080}},audio:false});video.srcObject=stream;await video.play();video.hidden=false;view.hidden=true;$('empty').hidden=true;status('Camera ready.');buttons();}catch(e){status('Camera unavailable: '+e.message);}}
-$('camera').onclick=start;$('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';start()};
-function setPhoto(source,w,h){photo.width=w;photo.height=h;pc.drawImage(source,0,0,w,h);hasPhoto=true;depth=null;stop();setMode('rgb');buttons();}
-$('capture').onclick=async()=>{if(!video.videoWidth)return;setPhoto(video,video.videoWidth,video.videoHeight);await estimate()};
-$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;busy=true;buttons();try{status('Reading original image…');const im=await decodeBlob(f);setPhoto(im,im.naturalWidth,im.naturalHeight);sourceType='ai';if(/\.hei[cf]$/i.test(f.name)||/hei[cf]/i.test(f.type)){try{const item=depthHEIC(await f.arrayBuffer());if(item){const map=await decodeBlob(item.blob);dw=map.naturalWidth;dh=map.naturalHeight;const c=document.createElement('canvas');c.width=dw;c.height=dh;const k=c.getContext('2d');k.drawImage(map,0,0);const rgba=k.getImageData(0,0,dw,dh).data;depth=new Float32Array(dw*dh);for(let i=0;i<depth.length;i++)depth[i]=rgba[i*4]/255;sourceType='embedded';setMode('depth');status(`Embedded depth/disparity • ${dw} × ${dh} • decoded 8-bit samples • not metric`);return}status('No linked depth item found. Import the original HEIC from Files, or tap Estimate depth.');}catch(err){status('Embedded depth could not be decoded: '+err.message+'. AI estimation is available.');}}else status('Image imported. For embedded depth, choose the original HEIC from Files.');}catch(err){status('Cannot decode image: '+err.message);}finally{busy=false;buttons();e.target.value=''}};
-async function estimate(){if(busy||!hasPhoto)return;busy=true;buttons();try{if(!model){status('Loading AI model…');const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');env.allowLocalModels=false;env.backends.onnx.wasm.numThreads=1;const options={dtype:'q8',progress_callback:p=>{if(p.status==='progress')status('Loading '+p.file+' '+Math.round(p.progress||0)+'%')}};try{model=await pipeline('depth-estimation','onnx-community/depth-anything-v2-small',{...options,device:navigator.gpu?'webgpu':'wasm'});}catch(e){model=await pipeline('depth-estimation','onnx-community/depth-anything-v2-small',{...options,device:'wasm'});}}status('Estimating depth locally…');const result=await model(photo.toDataURL('image/jpeg',.92));const t=result.predicted_depth;dh=t.dims.at(-2);dw=t.dims.at(-1);depth=Float32Array.from(t.data);if(depth.length!==dw*dh)throw Error('Unexpected depth shape');let lo=Infinity,hi=-Infinity;for(const x of depth){if(Number.isFinite(x)){lo=Math.min(lo,x);hi=Math.max(hi,x)}}for(let i=0;i<depth.length;i++)depth[i]=Number.isFinite(depth[i])?(depth[i]-lo)/(hi-lo||1):0;sourceType='ai';setMode('depth');status(`Relative AI depth • ${dw} × ${dh} • ready to export`);}catch(e){status('Depth estimation failed: '+e.message);}finally{busy=false;buttons();}}
-$('estimate').onclick=estimate;
-function value(i){let v=Math.max(0,Math.min(1,(depth[i]-.5)*Number($('contrast').value)+.5));return $('invert').checked?1-v:v;}
-function depthCanvas(){const c=document.createElement('canvas');c.width=dw;c.height=dh;const k=c.getContext('2d'),im=k.createImageData(dw,dh);for(let i=0;i<depth.length;i++){const v=Math.round(value(i)*255);im.data.set([v,v,v,255],i*4)}k.putImageData(im,0,0);return c;}
-function setMode(m){mode=m;document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));render();}
-function render(){if(!hasPhoto)return;video.hidden=true;view.hidden=false;$('empty').hidden=true;view.width=photo.width;view.height=photo.height;ctx.drawImage(photo,0,0);if(!depth||mode==='rgb')return;if(mode==='cloud'){cloud();return;}if(mode==='blend')ctx.globalAlpha=Number($('opacity').value);ctx.drawImage(depthCanvas(),0,0,view.width,view.height);ctx.globalAlpha=1;}
-function cloud(){const w=view.width,h=view.height;ctx.fillStyle='#08090c';ctx.fillRect(0,0,w,h);const rgb=pc.getImageData(0,0,w,h).data,a=Number($('rotation').value)*Math.PI/180,points=[],step=Math.max(1,Math.ceil(Math.max(dw,dh)/180));for(let y=0;y<dh;y+=step)for(let x=0;x<dw;x+=step){const z=(value(y*dw+x)-.5)*.8,X=(x/dw-.5),Y=(y/dh-.5)*h/w,rx=X*Math.cos(a)+z*Math.sin(a),rz=z*Math.cos(a)-X*Math.sin(a),p=(Math.min(h,w)*.85)/(1.4-rz),i=(Math.min(h-1,Math.floor(y/dh*h))*w+Math.min(w-1,Math.floor(x/dw*w)))*4;points.push([rx*p+w/2,Y*p+h/2,rz,rgb[i],rgb[i+1],rgb[i+2]])}points.sort((a,b)=>a[2]-b[2]);const s=Math.max(2,w/140);for(const [x,y,z,r,g,b] of points){ctx.fillStyle=`rgb(${r},${g},${b})`;ctx.fillRect(x,y,s,s)}}
-document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));for(const id of ['contrast','opacity','invert','rotation'])$(id).oninput=render;
-async function save(blob,name){const f=new File([blob],name,{type:blob.type});if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]});return}catch(e){if(e.name==='AbortError')return}}const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}
-$('rgb').onclick=()=>photo.toBlob(b=>save(b,'photo.jpg'),'image/jpeg',.95);
-// PNG encoder: grayscale 16-bit, filter 0, uncompressed DEFLATE blocks.
-function cat(...arr){const o=new Uint8Array(arr.reduce((n,a)=>n+a.length,0));let p=0;for(const a of arr){o.set(a,p);p+=a.length}return o}const str=s=>new TextEncoder().encode(s);function u32(n){return Uint8Array.of(n>>>24,n>>>16,n>>>8,n)}function crc(a){let c=-1;for(const v of a){c^=v;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return(c^-1)>>>0}function chunk(s,d){const a=cat(str(s),d);return cat(u32(d.length),a,u32(crc(a)))}function zlib(a){let s=1,t=0;const blocks=[Uint8Array.of(0x78,1)];for(let p=0;p<a.length;p+=65535){const b=a.subarray(p,p+65535),n=b.length;blocks.push(Uint8Array.of(p+n===a.length?1:0,n&255,n>>>8,(~n)&255,((~n)>>>8)&255),b);for(const v of b){s=(s+v)%65521;t=(t+s)%65521}}return cat(...blocks,u32((t<<16)|s))}
-$('png').onclick=()=>{const raw=new Uint8Array(dh*(1+dw*2));for(let y=0;y<dh;y++)for(let x=0;x<dw;x++){const v=Math.round(value(y*dw+x)*65535),i=y*(1+dw*2)+1+x*2;raw[i]=v>>>8;raw[i+1]=v&255}const out=cat(Uint8Array.of(137,80,78,71,13,10,26,10),chunk('IHDR',cat(u32(dw),u32(dh),Uint8Array.of(16,0,0,0,0))),chunk('IDAT',zlib(raw)),chunk('IEND',new Uint8Array()));save(new Blob([out],{type:'image/png'}),sourceType+'-depth.png')};
-// OpenEXR v2, one FLOAT channel Y, uncompressed scanlines.
-function le(n){const a=new Uint8Array(4);new DataView(a.buffer).setUint32(0,n,true);return a}function fl(n){const a=new Uint8Array(4);new DataView(a.buffer).setFloat32(0,n,true);return a}const zero=s=>cat(str(s),Uint8Array.of(0));const attr=(n,t,d)=>cat(zero(n),zero(t),le(d.length),d);
-$('exr').onclick=()=>{const box=cat(le(0),le(0),le(dw-1),le(dh-1));const header=cat(le(20000630),le(2),attr('channels','chlist',cat(zero('Y'),le(2),le(0),le(1),le(1),Uint8Array.of(0))),attr('compression','compression',Uint8Array.of(0)),attr('dataWindow','box2i',box),attr('displayWindow','box2i',box),attr('lineOrder','lineOrder',Uint8Array.of(0)),attr('pixelAspectRatio','float',fl(1)),attr('screenWindowCenter','v2f',cat(fl(0),fl(0))),attr('screenWindowWidth','float',fl(1)),Uint8Array.of(0));const offsets=new Uint8Array(dh*8),od=new DataView(offsets.buffer),rows=new Uint8Array(dh*(8+dw*4)),rd=new DataView(rows.buffer);for(let y=0;y<dh;y++){const p=y*(8+dw*4);od.setBigUint64(y*8,BigInt(header.length+offsets.length+p),true);rd.setInt32(p,y,true);rd.setUint32(p+4,dw*4,true);for(let x=0;x<dw;x++)rd.setFloat32(p+8+x*4,value(y*dw+x),true)}save(new Blob([header,offsets,rows],{type:'application/octet-stream'}),sourceType+'-depth.exr')};
-if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});buttons();
+// Depth Camera: capture or import a photo, read its embedded depth map if it
+// has one, otherwise estimate depth with an on-device AI model.
+import { depthHEIC } from './heic.js';
+import { depthJPEG } from './jpeg.js';
+
+const $ = id => document.getElementById(id);
+const video = $('video'), view = $('view'), ctx = view.getContext('2d');
+
+// ---------- State ----------
+const photo = document.createElement('canvas');     // full-res RGB of the current shot
+const pctx = photo.getContext('2d', { willReadFrequently: true });
+let stream = null, facing = 'environment';
+let hasPhoto = false, busy = false;
+let depth = null, dw = 0, dh = 0;                    // normalized 0..1, 1 = near
+let source = '';                                     // 'embedded' | 'ai'
+let mode = 'depth', cmap = 'turbo';
+let depthImg = null;                                 // cached colourised depth canvas
+let model = null;
+let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
+
+// ---------- Small UI helpers ----------
+let toastTimer;
+function toast(msg, ms = 3500) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  if (ms) toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function setBadge() {
+  const b = $('badge');
+  b.hidden = !depth;
+  b.textContent = source === 'embedded' ? 'Embedded depth' : 'AI depth';
+  b.classList.toggle('ai', source === 'ai');
+}
+
+function refreshUI() {
+  const result = hasPhoto;
+  $('captureRow').hidden = result;
+  $('resultRow').hidden = !result;
+  $('close').hidden = !result;
+  $('modes').hidden = !depth;
+  $('shutter').disabled = busy || !stream;
+  $('flip').disabled = busy || !stream;
+  $('estimate').disabled = busy;
+  $('estimate').classList.toggle('busy', busy);
+  $('adjustBtn').disabled = !depth;
+  document.querySelectorAll('[data-needs-depth]').forEach(el => el.disabled = !depth);
+  $('empty').hidden = !!stream || result;
+  setBadge();
+}
+
+// Bottom sheets: only one open at a time.
+function openSheet(id) {
+  closeSheets();
+  $(id).hidden = false; $('scrim').hidden = false;
+}
+function closeSheets() {
+  document.querySelectorAll('.sheet').forEach(s => s.hidden = true);
+  $('scrim').hidden = true;
+}
+$('scrim').onclick = closeSheets;
+$('adjustBtn').onclick = () => openSheet('adjust');
+$('exportBtn').onclick = () => openSheet('export');
+$('infoBtn').onclick = () => openSheet('info');
+
+// ---------- Camera ----------
+function stopCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null; video.srcObject = null; video.hidden = true;
+}
+
+async function startCamera() {
+  stopCamera();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    video.hidden = false; view.hidden = true;
+  } catch (e) {
+    stream = null;
+    toast('Camera unavailable: ' + e.message);
+  }
+  refreshUI();
+}
+
+$('startCam').onclick = startCamera;
+$('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; startCamera(); };
+
+// Back from a result to the live camera.
+$('close').onclick = () => {
+  hasPhoto = false; depth = null; view.hidden = true;
+  startCamera();
+};
+
+function loadPhoto(src, w, h) {
+  photo.width = w; photo.height = h;
+  pctx.drawImage(src, 0, 0, w, h);
+  hasPhoto = true; depth = null; depthImg = null;
+  stopCamera();
+  view.hidden = false;
+  setMode('rgb');
+}
+
+$('shutter').onclick = async () => {
+  if (!video.videoWidth) return;
+  loadPhoto(video, video.videoWidth, video.videoHeight);
+  await estimate();          // no sensor depth in Safari, so go straight to AI
+};
+
+// ---------- Import ----------
+async function decode(blob) {
+  const url = URL.createObjectURL(blob);
+  try { const im = new Image(); im.src = url; await im.decode(); return im; }
+  finally { URL.revokeObjectURL(url); }
+}
+
+// Turn a decoded grayscale depth image into the normalized Float32 map.
+function depthFromImage(im) {
+  dw = im.naturalWidth; dh = im.naturalHeight;
+  const c = document.createElement('canvas'); c.width = dw; c.height = dh;
+  const k = c.getContext('2d'); k.drawImage(im, 0, 0);
+  const px = k.getImageData(0, 0, dw, dh).data;
+  const d = new Float32Array(dw * dh);
+  for (let i = 0; i < d.length; i++) d[i] = px[i * 4];
+  setDepth(d);
+}
+
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  busy = true; refreshUI();
+  try {
+    toast('Reading photo…', 0);
+    const im = await decode(f);
+    loadPhoto(im, im.naturalWidth, im.naturalHeight);
+
+    // Look for embedded depth: HEIC auxiliary item first, then JPEG MPF.
+    const buf = await f.arrayBuffer();
+    let item = null;
+    try {
+      const head = new TextDecoder('latin1').decode(new Uint8Array(buf, 4, 8));
+      if (head.startsWith('ftyphei') || head.startsWith('ftypmif')) item = depthHEIC(buf);
+      else item = depthJPEG(buf);
+    } catch (err) { console.warn('depth parse', err); }
+
+    if (item) {
+      try {
+        depthFromImage(await decode(item.blob));
+        source = 'embedded';
+        setMode('depth');
+        toast(`Embedded depth found • ${dw}×${dh}`);
+        return;
+      } catch (err) {
+        toast('Depth map found but Safari could not decode it. Tap AI depth.');
+        return;
+      }
+    }
+    toast('No embedded depth. Tap AI depth to estimate it.', 5000);
+  } catch (err) {
+    toast('Cannot open this image: ' + err.message);
+  } finally {
+    busy = false; refreshUI();
+  }
+};
+
+// ---------- AI estimation (Depth Anything V2 small, runs locally) ----------
+async function loadModel() {
+  if (model) return model;
+  toast('Loading AI model…', 0);
+  const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
+  env.allowLocalModels = false;
+  env.backends.onnx.wasm.numThreads = 1;      // iOS Safari has no cross-origin isolation
+  const opts = {
+    dtype: 'q8',
+    progress_callback: p => { if (p.status === 'progress') toast(`Downloading model ${Math.round(p.progress || 0)}%`, 0); },
+  };
+  const id = 'onnx-community/depth-anything-v2-small';
+  try { model = await pipeline('depth-estimation', id, { ...opts, device: navigator.gpu ? 'webgpu' : 'wasm' }); }
+  catch { model = await pipeline('depth-estimation', id, { ...opts, device: 'wasm' }); }
+  return model;
+}
+
+async function estimate() {
+  if (busy || !hasPhoto) return;
+  busy = true; refreshUI();
+  try {
+    const m = await loadModel();
+    toast('Estimating depth…', 0);
+    // Downscale first: the model works at ~518 px and this saves a lot of memory on iPhone.
+    const s = Math.min(1, 1024 / Math.max(photo.width, photo.height));
+    const small = document.createElement('canvas');
+    small.width = Math.round(photo.width * s); small.height = Math.round(photo.height * s);
+    small.getContext('2d').drawImage(photo, 0, 0, small.width, small.height);
+    const out = await m(small.toDataURL('image/jpeg', 0.92));
+    const t = out.predicted_depth;
+    dh = t.dims.at(-2); dw = t.dims.at(-1);
+    setDepth(Float32Array.from(t.data));
+    source = 'ai';
+    setMode('depth');
+    toast(`AI depth ready • ${dw}×${dh}`);
+  } catch (e) {
+    toast('Depth estimation failed: ' + e.message, 6000);
+  } finally {
+    busy = false; refreshUI();
+  }
+}
+$('estimate').onclick = estimate;
+
+// Normalize any raw map to 0..1 (both AI output and Apple disparity: larger = nearer).
+function setDepth(raw) {
+  let lo = Infinity, hi = -Infinity;
+  for (const v of raw) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const span = hi - lo || 1;
+  depth = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i++) depth[i] = Number.isFinite(raw[i]) ? (raw[i] - lo) / span : 0;
+  depthImg = null;
+}
+
+// ---------- Depth value with user adjustments ----------
+const num = id => Number($(id).value);
+function adjusted(i) {
+  let v = (depth[i] - 0.5) * num('contrast') + 0.5;
+  v = v < 0 ? 0 : v > 1 ? 1 : v;
+  return $('invert').checked ? 1 - v : v;
+}
+
+// Colour maps. Turbo uses Google's polynomial approximation.
+const maps = {
+  gray: v => [v * 255, v * 255, v * 255],
+  turbo: x => [
+    34.61 + x * (1172.33 - x * (10793.56 - x * (33300.12 - x * (38394.49 - x * 14825.05)))),
+    23.31 + x * (557.33 + x * (1225.33 - x * (3574.96 - x * (1073.77 + x * 707.56)))),
+    27.2 + x * (3211.1 - x * (15327.97 - x * (27814 - x * (22569.18 - x * 6838.66)))),
+  ],
+  magma: x => [  // small hand-tuned magma-like ramp
+    255 * Math.min(1, 0.05 + 1.6 * x - 0.4 * x * x),
+    255 * Math.max(0, Math.min(1, -0.1 + 1.1 * x * x)),
+    255 * Math.max(0, Math.min(1, 0.3 + 1.2 * x - 1.6 * x * x + 0.9 * x * x * x)),
+  ],
+};
+
+function buildDepthImage() {
+  const c = document.createElement('canvas'); c.width = dw; c.height = dh;
+  const k = c.getContext('2d'), im = k.createImageData(dw, dh), f = maps[cmap];
+  for (let i = 0; i < depth.length; i++) {
+    const [r, g, b] = f(adjusted(i));
+    im.data[i * 4] = r; im.data[i * 4 + 1] = g; im.data[i * 4 + 2] = b; im.data[i * 4 + 3] = 255;
+  }
+  k.putImageData(im, 0, 0);
+  return c;
+}
+
+// ---------- Rendering ----------
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+  render();
+}
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+
+function render() {
+  if (!hasPhoto) return;
+  view.width = photo.width; view.height = photo.height;
+  if (mode === 'cloud' && depth) return drawCloud();
+  ctx.drawImage(photo, 0, 0);
+  if (!depth || mode === 'rgb') return;
+  depthImg ||= buildDepthImage();
+  ctx.globalAlpha = mode === 'blend' ? num('opacity') : 1;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(depthImg, 0, 0, view.width, view.height);
+  ctx.globalAlpha = 1;
+}
+
+// 3D point cloud: each sampled pixel is pushed toward the viewer by its depth,
+// rotated by yaw/pitch, then perspective projected and painted back to front.
+function drawCloud() {
+  const w = view.width, h = view.height;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+  const rgb = pctx.getImageData(0, 0, w, h).data;
+  const step = Math.max(1, Math.ceil(Math.max(dw, dh) / 220));
+  const relief = num('relief') * 0.5;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const aspect = h / w, scale = Math.min(w, h) * 1.1;
+  const pts = [];
+  for (let y = 0; y < dh; y += step) for (let x = 0; x < dw; x += step) {
+    const X = x / dw - 0.5, Y = (y / dh - 0.5) * aspect, Z = (adjusted(y * dw + x) - 0.5) * relief;
+    const x1 = X * cy + Z * sy, z1 = Z * cy - X * sy;              // yaw around Y
+    const y2 = Y * cp - z1 * sp, z2 = z1 * cp + Y * sp;            // pitch around X
+    const persp = scale / (1.6 - z2);
+    const src = (Math.min(h - 1, (y / dh * h) | 0) * w + Math.min(w - 1, (x / dw * w) | 0)) * 4;
+    pts.push([x1 * persp + w / 2, y2 * persp + h / 2, z2, src]);
+  }
+  pts.sort((a, b) => a[2] - b[2]);
+  const size = Math.max(2, w / 150);
+  for (const [px, py, , s] of pts) {
+    ctx.fillStyle = `rgb(${rgb[s]},${rgb[s + 1]},${rgb[s + 2]})`;
+    ctx.fillRect(px, py, size, size);
+  }
+}
+
+// Drag to rotate in 3D mode.
+let drag = null, frame = 0;
+view.addEventListener('pointerdown', e => { if (mode === 'cloud') { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); } });
+view.addEventListener('pointermove', e => {
+  if (!drag) return;
+  yaw += (e.clientX - drag.x) * 0.008; pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - drag.y) * 0.008));
+  drag = { x: e.clientX, y: e.clientY };
+  if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
+});
+view.addEventListener('pointerup', () => drag = null);
+view.addEventListener('pointercancel', () => drag = null);
+
+// Adjust sheet controls.
+for (const id of ['contrast', 'opacity', 'relief']) {
+  $(id).oninput = () => {
+    $(id + 'Out').textContent = num(id).toFixed(2);
+    if (id === 'contrast') depthImg = null;
+    render();
+  };
+}
+$('invert').onchange = () => { depthImg = null; render(); };
+document.querySelectorAll('[data-cmap]').forEach(b => b.onclick = () => {
+  cmap = b.dataset.cmap; depthImg = null;
+  document.querySelectorAll('[data-cmap]').forEach(x => x.classList.toggle('on', x === b));
+  render();
+});
+
+// ---------- Saving ----------
+async function save(blob, name) {
+  closeSheets();
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare?.({ files: [file] })) {       // iOS share sheet: Save Image / Save to Files
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+
+const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+const savers = {
+  photo: () => photo.toBlob(b => save(b, `photo-${stamp()}.jpg`), 'image/jpeg', 0.95),
+  view: () => view.toBlob(b => save(b, `view-${stamp()}.png`), 'image/png'),
+  png16: () => save(png16(), `${source}-depth-${stamp()}.png`),
+  exr: () => save(exr(), `${source}-depth-${stamp()}.exr`),
+};
+document.querySelectorAll('[data-save]').forEach(b => b.onclick = () => savers[b.dataset.save]());
+
+// 16-bit grayscale PNG writer (stored, uncompressed deflate blocks).
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+const ascii = s => new TextEncoder().encode(s);
+const be32 = n => Uint8Array.of(n >>> 24, n >>> 16, n >>> 8, n);
+const CRC = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; return c; });
+const crc = a => { let c = -1; for (const v of a) c = CRC[(c ^ v) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; };
+const chunk = (t, d) => { const a = cat(ascii(t), d); return cat(be32(d.length), a, be32(crc(a))); };
+function zlibStore(a) {
+  let s1 = 1, s2 = 0; const parts = [Uint8Array.of(0x78, 1)];
+  for (let p = 0; p < a.length; p += 65535) {
+    const blk = a.subarray(p, p + 65535), n = blk.length;
+    parts.push(Uint8Array.of(p + n >= a.length ? 1 : 0, n & 255, n >>> 8, ~n & 255, (~n >>> 8) & 255), blk);
+    for (const v of blk) { s1 = (s1 + v) % 65521; s2 = (s2 + s1) % 65521; }
+  }
+  return cat(...parts, be32(((s2 << 16) | s1) >>> 0));
+}
+function png16() {
+  const stride = 1 + dw * 2, raw = new Uint8Array(dh * stride);
+  for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+    const v = Math.round(adjusted(y * dw + x) * 65535), i = y * stride + 1 + x * 2;
+    raw[i] = v >>> 8; raw[i + 1] = v & 255;
+  }
+  const ihdr = cat(be32(dw), be32(dh), Uint8Array.of(16, 0, 0, 0, 0));
+  return new Blob([cat(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10), chunk('IHDR', ihdr), chunk('IDAT', zlibStore(raw)), chunk('IEND', new Uint8Array()))], { type: 'image/png' });
+}
+
+// OpenEXR, single FLOAT channel "Y", uncompressed scanlines.
+function exr() {
+  const le32 = n => { const a = new Uint8Array(4); new DataView(a.buffer).setUint32(0, n, true); return a; };
+  const f32 = n => { const a = new Uint8Array(4); new DataView(a.buffer).setFloat32(0, n, true); return a; };
+  const z = s => cat(ascii(s), Uint8Array.of(0));
+  const attr = (n, t, d) => cat(z(n), z(t), le32(d.length), d);
+  const box = cat(le32(0), le32(0), le32(dw - 1), le32(dh - 1));
+  const header = cat(le32(20000630), le32(2),
+    attr('channels', 'chlist', cat(z('Y'), le32(2), le32(0), le32(1), le32(1), Uint8Array.of(0))),
+    attr('compression', 'compression', Uint8Array.of(0)),
+    attr('dataWindow', 'box2i', box), attr('displayWindow', 'box2i', box),
+    attr('lineOrder', 'lineOrder', Uint8Array.of(0)),
+    attr('pixelAspectRatio', 'float', f32(1)),
+    attr('screenWindowCenter', 'v2f', cat(f32(0), f32(0))),
+    attr('screenWindowWidth', 'float', f32(1)), Uint8Array.of(0));
+  const offs = new Uint8Array(dh * 8), od = new DataView(offs.buffer);
+  const rowLen = 8 + dw * 4, rows = new Uint8Array(dh * rowLen), rd = new DataView(rows.buffer);
+  for (let y = 0; y < dh; y++) {
+    const p = y * rowLen;
+    od.setBigUint64(y * 8, BigInt(header.length + offs.length + p), true);
+    rd.setInt32(p, y, true); rd.setUint32(p + 4, dw * 4, true);
+    for (let x = 0; x < dw; x++) rd.setFloat32(p + 8 + x * 4, adjusted(y * dw + x), true);
+  }
+  return new Blob([header, offs, rows], { type: 'application/octet-stream' });
+}
+
+// ---------- Boot ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+refreshUI();

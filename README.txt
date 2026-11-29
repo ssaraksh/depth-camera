@@ -1,3 +1,11 @@
-Deploy all files in this folder to any HTTPS static host (Cloudflare Pages Direct Upload, GitHub Pages, Netlify). Open the resulting URL in iPhone Safari, then Share > Add to Home Screen. First AI use needs internet to fetch the library and model. Images are processed locally. Relative inverse depth only; no LiDAR or embedded HEIC depth extraction. PNG/EXR contain normalized, adjusted model output, not metric depth. The 3D view is an illustrative pseudo-point-cloud. This version has not been tested on an actual iPhone.
+Depth Camera (web app for iPhone Safari)
 
-V2 replaces the v1 limitation: original HEIC import attempts local extraction of an auxiliary depth/disparity item identified by auxC and auxl metadata. The browser decodes a temporary HEIC with the depth item promoted to primary. This experimental approach depends on Safari accepting the modified HEIC. Canvas returns 8-bit display samples, not original calibrated depth; 16-bit PNG and EXR exports preserve only that precision. Orientation/alignment and metric calibration are not guaranteed. Save the original portrait HEIC to Files, then select it from the web app. JPEG conversions may strip depth. AI fallback remains manual. Not tested on actual iPhone or real portrait HEIC.
+Files: index.html, style.css, app.js (UI, camera, AI, viewer, export), heic.js (HEIC auxiliary depth item), jpeg.js (iPhone Portrait JPEG MPF depth image), sw.js, manifest.json, icon.png.
+
+Depth sources:
+- Embedded: original Portrait HEIC (Save to Files, then pick it in the app). Decoded through Safari, so 8-bit disparity, relative, not metric.
+- AI: Depth Anything V2 small via transformers.js, runs on device. Relative inverse depth.
+Safari has no access to LiDAR/TrueDepth, so live camera shots always use AI depth.
+
+Exports: JPEG photo, 16-bit PNG depth, float EXR depth, PNG of the current view.
+Run locally: python -m http.server 8765, open http://localhost:8765

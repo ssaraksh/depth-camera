@@ -1,2 +1,112 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101114"><link rel="manifest" href="manifest.json"><title>Depth Camera</title><style>
-*{box-sizing:border-box}body{margin:0;background:#101114;color:#eee;font:16px system-ui;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom);max-width:850px;margin:auto}header{display:flex;justify-content:space-between;align-items:center;padding:18px 0}h1{font-size:23px;margin:0}small,#status{color:#a6aab3}button,label.pick{background:#242730;color:#fff;border:1px solid #444854;border-radius:12px;padding:12px;font:inherit;cursor:pointer;text-align:center}button:disabled{opacity:.35}button.primary{background:#c9f36b;color:#101114;border:0;font-weight:700}.bar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.bar>*{flex:1}#stage{position:relative;background:#090a0c;border:1px solid #333;border-radius:18px;overflow:hidden;min-height:220px;display:grid;place-items:center}video,canvas{width:100%;height:auto;display:block;max-height:62vh;object-fit:contain}#stage>*{grid-area:1/1}#empty{padding:40px;text-align:center;color:#aaa} [hidden]{display:none!important}input[type=range]{width:100%;accent-color:#c9f36b}.settings{display:grid;grid-template-columns:1fr 1fr;gap:12px}#status{min-height:48px;line-height:1.4}footer{font-size:13px;color:#a6aab3;padding:16px 0}button.active{border-color:#c9f36b;color:#c9f36b}input[type=file]{display:none}</style><body><header><h1>Depth Camera</h1><small>LOCAL · v2</small></header><div id="stage"><div id="empty">Start the camera or import a photograph.</div><video id="video" autoplay playsinline muted hidden></video><canvas id="view" hidden></canvas></div><div class="bar"><button id="camera">Camera</button><button id="flip" disabled>Flip</button><label class="pick">Import HEIC / photo<input id="file" type="file" accept="image/*,.heic,.heif"></label></div><div class="bar"><button id="capture" class="primary" disabled>Capture + depth</button><button id="estimate" disabled>Estimate depth</button></div><div class="bar" id="tabs"><button data-mode="rgb" class="active">RGB</button><button data-mode="depth">Depth</button><button data-mode="blend">Overlay</button><button data-mode="cloud">3D</button></div><div class="settings"><label>Near / far contrast<input id="contrast" type="range" min="0.25" max="3" step="0.05" value="1"></label><label>Overlay opacity<input id="opacity" type="range" min="0" max="1" step="0.05" value="0.6"></label><label><input id="invert" type="checkbox"> Invert depth</label><label>3D rotation<input id="rotation" type="range" min="-60" max="60" value="15"></label></div><div class="bar"><button id="png" disabled>16-bit PNG</button><button id="exr" disabled>EXR</button><button id="rgb" disabled>Save photo</button></div><div id="status" role="status">Ready. First AI use downloads model files.</div><footer>AI produces relative inverse depth, not measured distance. Original HEIC import attempts to extract a linked depth/disparity image. Browser decoding yields 8-bit samples; PNG/EXR export does not restore lost precision. No metric calibration or orientation alignment is guaranteed. Camera requires HTTPS or localhost.</footer><script type="module" src="app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <title>Depth Camera</title>
+</head>
+<body>
+  <!-- Full-screen stage: live video or the rendered result canvas -->
+  <main id="stage">
+    <video id="video" autoplay playsinline muted hidden></video>
+    <canvas id="view" hidden></canvas>
+    <div id="empty">
+      <div class="lens"></div>
+      <p>Tap <b>Start camera</b> or open a Portrait photo<br>from Files to read its depth map.</p>
+      <button id="startCam" class="pill">Start camera</button>
+    </div>
+  </main>
+
+  <!-- Top bar: close result, source badge, info -->
+  <header id="top">
+    <button id="close" class="icon" aria-label="Back to camera" hidden>
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <span id="badge" hidden></span>
+    <button id="infoBtn" class="icon" aria-label="About">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>
+    </button>
+  </header>
+
+  <!-- Status toast -->
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Bottom dock -->
+  <footer id="dock">
+    <!-- View modes, only shown once a depth map exists -->
+    <nav id="modes" hidden>
+      <button data-mode="rgb">Photo</button>
+      <button data-mode="depth" class="on">Depth</button>
+      <button data-mode="blend">Mix</button>
+      <button data-mode="cloud">3D</button>
+    </nav>
+
+    <!-- Capture row (camera mode) -->
+    <div id="captureRow" class="row">
+      <label class="round" aria-label="Open photo">
+        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-9 8"/></svg>
+        <!-- No image/* in accept on purpose: iOS converts to JPEG (dropping depth) when it sees image/* -->
+        <input id="file" type="file" accept=".heic,.heif,.jpg,.jpeg,.png,image/heic,image/heif">
+      </label>
+      <button id="shutter" aria-label="Capture" disabled><span></span></button>
+      <button id="flip" class="round" aria-label="Switch camera" disabled>
+        <svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0114-3l2 2M20 15a8 8 0 01-14 3l-2-2M20 4v4h-4M4 20v-4h4"/></svg>
+      </button>
+    </div>
+
+    <!-- Result row (after capture or import) -->
+    <div id="resultRow" class="row" hidden>
+      <button id="estimate" class="tool"><svg viewBox="0 0 24 24"><path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 15l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/></svg>AI depth</button>
+      <button id="adjustBtn" class="tool" disabled><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Adjust</button>
+      <button id="exportBtn" class="tool"><svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 002 2h10a2 2 0 002-2v-6"/></svg>Save</button>
+    </div>
+  </footer>
+
+  <!-- Bottom sheets -->
+  <div id="scrim" hidden></div>
+
+  <section id="adjust" class="sheet" hidden>
+    <div class="grab"></div>
+    <h2>Adjust depth</h2>
+    <label class="field">Contrast <output id="contrastOut">1.00</output>
+      <input id="contrast" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+    <label class="field">Mix opacity <output id="opacityOut">0.60</output>
+      <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+    <label class="field">3D depth strength <output id="reliefOut">0.80</output>
+      <input id="relief" type="range" min="0.1" max="2" step="0.05" value="0.8"></label>
+    <div class="field">Colour map
+      <div class="seg" id="cmap">
+        <button data-cmap="turbo" class="on">Turbo</button>
+        <button data-cmap="gray">Gray</button>
+        <button data-cmap="magma">Magma</button>
+      </div>
+    </div>
+    <label class="switch"><input id="invert" type="checkbox"><span></span> Invert (near is dark)</label>
+  </section>
+
+  <section id="export" class="sheet" hidden>
+    <div class="grab"></div>
+    <h2>Save</h2>
+    <button class="item" data-save="photo">Photo <small>JPEG</small></button>
+    <button class="item" data-save="png16" data-needs-depth>Depth map <small>16-bit grayscale PNG</small></button>
+    <button class="item" data-save="exr" data-needs-depth>Depth map <small>32-bit float EXR</small></button>
+    <button class="item" data-save="view" data-needs-depth>Current view <small>PNG as shown</small></button>
+  </section>
+
+  <section id="info" class="sheet" hidden>
+    <div class="grab"></div>
+    <h2>Where the depth comes from</h2>
+    <p><b>Embedded</b>: iPhone Portrait photos store a disparity map inside the original HEIC. Open the original file (Photos &gt; Share &gt; Save to Files, then pick it here). Sharing or converting to JPEG usually removes it.</p>
+    <p><b>AI</b>: Depth Anything V2 runs on the phone and guesses relative depth from any image. The first run downloads about 25 MB.</p>
+    <p>Safari cannot read the LiDAR or TrueDepth sensor, so live camera shots always use AI depth. Values are relative, not metres.</p>
+  </section>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
