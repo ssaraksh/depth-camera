@@ -111,3 +111,19 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 #scrim { z-index: 20; }
 .sheet { z-index: 30; }
 #toast { z-index: 40; }
+
+/* ---------- Bokeh bar ---------- */
+#bokehBar { max-width: 420px; margin: 0 auto 14px; }
+.shapes { display: flex; justify-content: center; gap: 10px; margin-bottom: 10px; }
+.shapes button { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--glass); color: var(--dim); }
+.shapes button.on { color: #000; background: var(--accent); }
+.shapes svg { width: 20px; height: 20px; }
+.slide { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--dim);
+  font-variant-numeric: tabular-nums; }
+.slide input { flex: 1; }
+.slide input::-webkit-slider-runnable-track { background: linear-gradient(90deg, #48484a, var(--accent)); }
+.hint { text-align: center; font-size: 12px; color: var(--dim); margin: 2px 0 0; }
+#focusRing { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border: 1.5px solid var(--accent);
+  border-radius: 8px; pointer-events: none; z-index: 5; opacity: 0; transition: opacity .6s; }
+#focusRing.show { opacity: 1; transition: none; }

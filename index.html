@@ -34,16 +34,36 @@
     </button>
   </header>
 
+  <div id="focusRing"></div>
+
   <!-- Status toast -->
   <div id="toast" role="status" aria-live="polite"></div>
 
   <!-- Bottom dock -->
   <footer id="dock">
+    <!-- Bokeh controls, shown in Bokeh mode. Tap the photo to choose the focus point. -->
+    <div id="bokehBar" hidden>
+      <div class="shapes" id="shapes">
+        <button data-shape="circle" class="on" aria-label="Circle"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg></button>
+        <button data-shape="hexagon" aria-label="Hexagon"><svg viewBox="0 0 24 24"><path d="M7.4 4h9.2l4.6 8-4.6 8H7.4L2.8 12z"/></svg></button>
+        <button data-shape="heart" aria-label="Heart"><svg viewBox="0 0 24 24"><path d="M12 20s-8-5-8-11a4.5 4.5 0 018-2.5A4.5 4.5 0 0120 9c0 6-8 11-8 11z"/></svg></button>
+        <button data-shape="star" aria-label="Star"><svg viewBox="0 0 24 24"><path d="M12 3l2.6 6 6.4.6-4.9 4.2 1.5 6.3L12 16.8 6.4 20.1l1.5-6.3L3 9.6 9.4 9z"/></svg></button>
+        <button data-shape="cateye" aria-label="Cat eye"><svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 010 16 9 9 0 000-16z"/></svg></button>
+      </div>
+      <div class="slide">
+        <span>f/16</span>
+        <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Bokeh amount">
+        <span>f/1.4</span>
+      </div>
+      <p class="hint">Tap the photo to set focus</p>
+    </div>
+
     <!-- View modes, only shown once a depth map exists -->
     <nav id="modes" hidden>
       <button data-mode="rgb">Photo</button>
       <button data-mode="depth" class="on">Depth</button>
       <button data-mode="blend">Mix</button>
+      <button data-mode="bokeh">Bokeh</button>
       <button data-mode="cloud">3D</button>
     </nav>
 
@@ -87,6 +107,8 @@
         <button data-cmap="magma">Magma</button>
       </div>
     </div>
+    <label class="field">Bokeh highlights <output id="glowOut">1.00</output>
+      <input id="glow" type="range" min="0" max="3" step="0.05" value="1"></label>
     <label class="switch"><input id="invert" type="checkbox"><span></span> Invert (near is dark)</label>
   </section>
 

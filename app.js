@@ -2,6 +2,7 @@
 // has one, otherwise estimate depth with an on-device AI model.
 import { depthHEIC } from './heic.js';
 import { depthJPEG } from './jpeg.js';
+import { Bokeh } from './bokeh.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), ctx = view.getContext('2d');
@@ -17,6 +18,8 @@ let mode = 'depth', cmap = 'turbo';
 let depthImg = null;                                 // cached colourised depth canvas
 let model = null;
 let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
+let bokeh = null, bokehDirty = true;                 // WebGL lens blur, re-upload when photo/depth change
+let focus = 0.5, shape = 'circle';                   // focus depth (0..1) and aperture shape
 
 // ---------- Small UI helpers ----------
 let toastTimer;
@@ -99,7 +102,7 @@ $('close').onclick = () => {
 function loadPhoto(src, w, h) {
   photo.width = w; photo.height = h;
   pctx.drawImage(src, 0, 0, w, h);
-  hasPhoto = true; depth = null; depthImg = null;
+  hasPhoto = true; depth = null; depthImg = null; bokehDirty = true;
   stopCamera();
   view.hidden = false;
   setMode('rgb');
@@ -218,7 +221,8 @@ function setDepth(raw) {
   const span = hi - lo || 1;
   depth = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i++) depth[i] = Number.isFinite(raw[i]) ? (raw[i] - lo) / span : 0;
-  depthImg = null;
+  depthImg = null; bokehDirty = true;
+  focus = depth[((dh / 2) | 0) * dw + ((dw / 2) | 0)];   // start focused on the centre
 }
 
 // ---------- Depth value with user adjustments ----------
@@ -258,6 +262,7 @@ function buildDepthImage() {
 // ---------- Rendering ----------
 function setMode(m) {
   mode = m;
+  $('bokehBar').hidden = !(depth && m === 'bokeh');
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
   render();
 }
@@ -267,6 +272,7 @@ function render() {
   if (!hasPhoto) return;
   view.width = photo.width; view.height = photo.height;
   if (mode === 'cloud' && depth) return drawCloud();
+  if (mode === 'bokeh' && depth) return drawBokeh();
   ctx.drawImage(photo, 0, 0);
   if (!depth || mode === 'rgb') return;
   depthImg ||= buildDepthImage();
@@ -274,6 +280,31 @@ function render() {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(depthImg, 0, 0, view.width, view.height);
   ctx.globalAlpha = 1;
+}
+
+// Lens blur from depth. Falls back to the plain photo if WebGL is missing.
+function drawBokeh() {
+  try {
+    bokeh ||= new Bokeh();
+    if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
+    const out = bokeh.render(num('aperture'), focus, shape, num('glow'));
+    ctx.drawImage(out, 0, 0, view.width, view.height);
+  } catch (e) {
+    ctx.drawImage(photo, 0, 0);
+    toast('Bokeh needs WebGL: ' + e.message);
+  }
+}
+
+// Redraw at most once per frame while sliders move.
+let pending = 0;
+function scheduleRender() { if (!pending) pending = requestAnimationFrame(() => { pending = 0; render(); }); }
+
+// Map a tap on the screen to normalized image coordinates (canvas uses object-fit: contain).
+function tapToImage(e) {
+  const r = view.getBoundingClientRect(), s = Math.min(r.width / view.width, r.height / view.height);
+  const w = view.width * s, h = view.height * s;
+  const u = (e.clientX - r.left - (r.width - w) / 2) / w, v = (e.clientY - r.top - (r.height - h) / 2) / h;
+  return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? [u, v] : null;
 }
 
 // 3D point cloud: each sampled pixel is pushed toward the viewer by its depth,
@@ -305,6 +336,20 @@ function drawCloud() {
 
 // Drag to rotate in 3D mode.
 let drag = null, frame = 0;
+view.addEventListener('pointerdown', e => {
+  if (mode !== 'bokeh' || !depth) return;
+  const uv = tapToImage(e); if (!uv) return;
+  // Average a small neighbourhood so a tap on an edge does not pick a stray value.
+  let sum = 0, n = 0;
+  const cx = (uv[0] * (dw - 1)) | 0, cy = (uv[1] * (dh - 1)) | 0;
+  for (let y = Math.max(0, cy - 2); y <= Math.min(dh - 1, cy + 2); y++)
+    for (let x = Math.max(0, cx - 2); x <= Math.min(dw - 1, cx + 2); x++) { sum += depth[y * dw + x]; n++; }
+  focus = sum / n;
+  const ring = $('focusRing');
+  ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
+  ring.classList.add('show'); setTimeout(() => ring.classList.remove('show'), 50);
+  scheduleRender();
+});
 view.addEventListener('pointerdown', e => { if (mode === 'cloud') { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); } });
 view.addEventListener('pointermove', e => {
   if (!drag) return;
@@ -316,11 +361,17 @@ view.addEventListener('pointerup', () => drag = null);
 view.addEventListener('pointercancel', () => drag = null);
 
 // Adjust sheet controls.
-for (const id of ['contrast', 'opacity', 'relief']) {
+$('aperture').oninput = scheduleRender;
+document.querySelectorAll('[data-shape]').forEach(b => b.onclick = () => {
+  shape = b.dataset.shape;
+  document.querySelectorAll('[data-shape]').forEach(x => x.classList.toggle('on', x === b));
+  render();
+});
+for (const id of ['contrast', 'opacity', 'relief', 'glow']) {
   $(id).oninput = () => {
     $(id + 'Out').textContent = num(id).toFixed(2);
     if (id === 'contrast') depthImg = null;
-    render();
+    scheduleRender();
   };
 }
 $('invert').onchange = () => { depthImg = null; render(); };
