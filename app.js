@@ -18,7 +18,7 @@ let mode = 'depth', cmap = 'turbo';
 let depthImg = null;                                 // cached colourised depth canvas
 let model = null;
 let photoData = null;                                // cached RGBA of the photo, for the 3D view
-let fullRes = false;                                 // true while rendering an export at full size
+let peaking = false;                                 // focus peaking overlay in Bokeh mode (preview only)
 let yaw = 0.35, pitch = -0.15;                       // 3D view orientation (radians)
 let bokeh = null, bokehDirty = true;                 // WebGL lens blur, re-upload when photo/depth change
 let focus = 0.5;                                     // focus depth (0..1)
@@ -28,6 +28,7 @@ let lensChar = 'modern';                             // bokeh rendering style, s
 let toastTimer;
 function toast(msg, ms = 3500) {
   const t = $('toast');
+  t.onclick = null; t.classList.remove('action');
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer);
   if (ms) toastTimer = setTimeout(() => t.classList.remove('show'), ms);
@@ -283,33 +284,43 @@ function setMode(m) {
 }
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
 
+// Preview: the on-screen canvas at screen resolution (fast).
 function render() {
   if (!hasPhoto) return;
-  // Preview at screen resolution (fast); exports set fullRes for the photo's own size.
   const screenPx = Math.min(2560, Math.max(innerWidth, innerHeight) * (devicePixelRatio || 1));
-  const s = fullRes ? 1 : Math.min(1, screenPx / Math.max(photo.width, photo.height));
+  const s = Math.min(1, screenPx / Math.max(photo.width, photo.height));
   view.width = Math.round(photo.width * s); view.height = Math.round(photo.height * s);
-  if (mode === 'cloud' && depth) return drawCloud();
-  if (mode === 'bokeh' && depth) return drawBokeh();
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(photo, 0, 0, view.width, view.height);
+  draw(view, ctx, peaking);
+}
+
+// Paint the current mode into any canvas at that canvas's size.
+function draw(cv, c, peak = false) {
+  if (mode === 'cloud' && depth) return drawCloud(cv, c);
+  if (mode === 'bokeh' && depth) return drawBokeh(cv, c, peak);
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(photo, 0, 0, cv.width, cv.height);
   if (!depth || mode === 'rgb') return;
   depthImg ||= buildDepthImage();
-  ctx.globalAlpha = mode === 'blend' ? num('opacity') : 1;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(depthImg, 0, 0, view.width, view.height);
-  ctx.globalAlpha = 1;
+  c.globalAlpha = mode === 'blend' ? num('opacity') : 1;
+  c.drawImage(depthImg, 0, 0, cv.width, cv.height);
+  c.globalAlpha = 1;
 }
 
 // Lens blur from depth. Falls back to the plain photo if WebGL is missing.
-function drawBokeh() {
+// Big outputs are composited in bands of 512 rows so the WebGL canvas stays small;
+// a full 12 MP WebGL canvas next to the 2D canvases is what made iOS Safari crash.
+function drawBokeh(cv, c, peak) {
   try {
     bokeh ||= new Bokeh();
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    const out = bokeh.render(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar], view.width, view.height);
-    ctx.drawImage(out, 0, 0, view.width, view.height);
+    bokeh.prepare(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
+    const W = cv.width, H = cv.height, BAND = cv === view ? H : 512;
+    for (let y = 0; y < H; y += BAND) {
+      const h = Math.min(BAND, H - y);
+      c.drawImage(bokeh.composite(W, H, y, h, peak), 0, y);
+    }
   } catch (e) {
-    ctx.drawImage(photo, 0, 0, view.width, view.height);
+    c.drawImage(photo, 0, 0, cv.width, cv.height);
     toast('Bokeh needs WebGL: ' + e.message);
   }
 }
@@ -328,8 +339,8 @@ function tapToImage(e) {
 
 // 3D point cloud: each sampled pixel is pushed toward the viewer by its depth,
 // rotated by yaw/pitch, then perspective projected and painted back to front.
-function drawCloud() {
-  const w = view.width, h = view.height;
+function drawCloud(cv, ctx) {
+  const w = cv.width, h = cv.height;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
   photoData ||= pctx.getImageData(0, 0, photo.width, photo.height).data;
   const rgb = photoData, pw = photo.width, ph = photo.height;
@@ -412,6 +423,11 @@ document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-char]').forEach(x => x.classList.toggle('on', x === b));
   scheduleRender();
 });
+$('peak').onclick = () => {
+  peaking = !peaking;
+  $('peak').setAttribute('aria-pressed', peaking);
+  scheduleRender();
+};
 $('blades').oninput = updateIris;
 $('roundness').oninput = updateIris;
 updateIris();
@@ -443,21 +459,44 @@ async function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 
-// Re-render the current view at the photo's full resolution, save it, then go back to preview size.
+// Render the current view at the photo's full resolution into a detached canvas
+// (the on-screen one is never enlarged), encode it, then free the memory.
 function exportView(type, ext) {
+  closeSheets();
   toast('Rendering full resolution…', 0);
-  fullRes = true; render();
-  const w = view.width, h = view.height;
-  view.toBlob(b => {
-    fullRes = false; render();
-    toast(`Saved ${w}×${h}`);
-    save(b, `${mode}-${stamp()}.${ext}`);
-  }, type, 0.95);
+  // Let the toast paint before the heavy work blocks the page.
+  setTimeout(() => {
+    const out = document.createElement('canvas');
+    out.width = photo.width; out.height = photo.height;
+    try {
+      draw(out, out.getContext('2d'));
+      bokeh?.release();
+      out.toBlob(b => {
+        const w = out.width, h = out.height;
+        out.width = out.height = 0;
+        if (!b) { toast('Could not encode the image'); return; }
+        offerSave(b, `${mode}-${stamp()}.${ext}`, `${w}×${h} ${ext.toUpperCase()} ready`);
+        render();
+      }, type, 0.95);
+    } catch (e) {
+      out.width = out.height = 0;
+      toast('Export failed: ' + e.message, 6000);
+    }
+  }, 50);
+}
+
+// The share sheet only opens from a fresh tap, and a full-size render takes too
+// long to still count as one, so the finished file waits behind a "Save" tap.
+function offerSave(blob, name, msg) {
+  const t = $('toast');
+  toast(msg + ' • tap to save', 0);
+  t.classList.add('action');
+  t.onclick = () => { t.onclick = null; t.classList.remove('action', 'show'); save(blob, name); };
 }
 
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
 const savers = {
-  photo: () => photo.toBlob(b => save(b, `photo-${stamp()}.jpg`), 'image/jpeg', 0.95),
+  photo: () => { closeSheets(); toast('Encoding…', 0); photo.toBlob(b => offerSave(b, `photo-${stamp()}.jpg`, 'Photo ready'), 'image/jpeg', 0.95); },
   viewJpg: () => exportView('image/jpeg', 'jpg'),
   viewPng: () => exportView('image/png', 'png'),
   png16: () => save(png16(), `${source}-depth-${stamp()}.png`),

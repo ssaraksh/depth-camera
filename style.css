@@ -129,5 +129,10 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 #focusRing { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border: 1.5px solid var(--accent);
   border-radius: 8px; pointer-events: none; z-index: 5; opacity: 0; transition: opacity .6s; }
 #focusRing.show { opacity: 1; transition: none; }
+.hintRow { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.hintRow .hint { margin: 0; }
+.chip { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: #2c2c2e; color: var(--dim); }
+.chip[aria-pressed=true] { background: rgba(255, 59, 48, .2); color: #ff6b5e; }
+#toast.action { pointer-events: auto; cursor: pointer; background: var(--accent); color: #000; font-weight: 600; }
 .lensChar { margin: 0 0 8px; }
 .lensChar button { font-size: 12px; padding: 6px 0; }

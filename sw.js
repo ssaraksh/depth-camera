@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Network first, cache as fallback.
-const CACHE = 'depth-camera-v10';
+const CACHE = 'depth-camera-v11';
 const FILES = ['./', './index.html', './style.css', './app.js', './heic.js', './jpeg.js', './bokeh.js', './manifest.json', './icon.png'];
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); });
 self.addEventListener('activate', e => e.waitUntil(

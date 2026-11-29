@@ -160,15 +160,34 @@ void main(){
   gl_FragColor = vec4(outc, clamp(cocSum / acc.a / maxR, 0.0, 1.0));
 }`;
 
+// The composite can draw one horizontal band of the image at a time
+// (band = top, height as fractions), so big exports never need a huge canvas.
+// Focus peaking: where the photo has fine detail and the pixel is in focus,
+// paint it red, like the peaking overlay on a mirrorless camera.
 const COMP_FS = COMMON + `
 uniform sampler2D img, dep, blur;
-uniform float maxR, focus;     // maxR in output pixels
+uniform float maxR, focus, peak;   // maxR in output pixels, peak 0 or 1
+uniform vec2 band, px;             // px = one output pixel in uv units
+float luma(vec2 p){ return dot(texture2D(img, p).rgb, vec3(0.299, 0.587, 0.114)); }
 void main(){
-  vec3 sharp = texture2D(img, uv).rgb;
-  vec4 b = texture2D(blur, uv);
-  float c0 = abs(texture2D(dep, uv).r - focus) * maxR;
+  vec2 t = vec2(uv.x, band.x + uv.y * band.y);
+  vec3 sharp = texture2D(img, t).rgb;
+  vec4 b = texture2D(blur, t);
+  float c0 = abs(texture2D(dep, t).r - focus) * maxR;
   float m = smoothstep(0.7, 3.0, max(c0, b.a * maxR));
-  gl_FragColor = vec4(mix(sharp, b.rgb, m), 1.0);
+  vec3 col = mix(sharp, b.rgb, m);
+  if (peak > 0.5) {
+    // Sobel edge strength of the sharp photo, kept only where the lens is in focus.
+    float tl = luma(t + px * vec2(-1.0, -1.0)), tc = luma(t + px * vec2(0.0, -1.0)), tr = luma(t + px * vec2(1.0, -1.0));
+    float ml = luma(t + px * vec2(-1.0, 0.0)),                                       mr = luma(t + px * vec2(1.0, 0.0));
+    float bl = luma(t + px * vec2(-1.0, 1.0)), bc = luma(t + px * vec2(0.0, 1.0)), br = luma(t + px * vec2(1.0, 1.0));
+    float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+    float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+    float edge = smoothstep(0.25, 0.6, length(vec2(gx, gy)));
+    float inFocus = 1.0 - smoothstep(0.6, 1.8, max(c0, b.a * maxR));
+    col = mix(col, vec3(1.0, 0.15, 0.1), edge * inFocus);
+  }
+  gl_FragColor = vec4(col, 1.0);
 }`;
 
 export class Bokeh {
@@ -274,8 +293,8 @@ export class Bokeh {
   // amount 0..1, focus depth 0..1, blades 0 or 3..16, roundness 0..1,
   // highlights 0..3, character: one of CHARACTERS.
   // outW x outH: output size (screen size for preview, photo size for export).
-  render(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern, outW, outH) {
-    if (this.canvas.width !== outW || this.canvas.height !== outH) { this.canvas.width = outW; this.canvas.height = outH; }
+  // Blur passes only; call before composite().
+  prepare(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern) {
     const b = this.blurT, frac = amount * 0.06;      // largest blur = 6% of the long side
     const maxRb = frac * Math.max(b.w, b.h);
     const common = { focus, res: [b.w, b.h], maxR: maxRb };
@@ -283,9 +302,20 @@ export class Bokeh {
     this.draw(this.blurP, b, { img: this.smallTex, dep: this.refT.tex, tiles: this.tiles.tex }, {
       ...common, hi: highlights, blades, roundness, rim: character.rim, swirl: character.swirl,
     });
-    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: b.tex }, {
-      focus, maxR: frac * Math.max(this.canvas.width, this.canvas.height),
+    this.state = { focus, frac };
+  }
+
+  // Draw rows y0..y0+bandH of an outW x outH result into this.canvas (outW x bandH).
+  composite(outW, outH, y0 = 0, bandH = outH, peak = false) {
+    if (this.canvas.width !== outW || this.canvas.height !== bandH) { this.canvas.width = outW; this.canvas.height = bandH; }
+    const { focus, frac } = this.state;
+    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex }, {
+      focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0,
+      band: [y0 / outH, bandH / outH], px: [1 / outW, 1 / outH],
     });
     return this.canvas;
   }
+
+  // Shrink the output canvas to free GPU memory after a big export.
+  release() { this.canvas.width = this.canvas.height = 1; }
 }

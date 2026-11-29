@@ -65,7 +65,11 @@
         <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Bokeh amount">
         <span>f/1.4</span>
       </div>
-      <p class="hint">Tap the photo to set focus</p>
+      <div class="hintRow">
+        <p class="hint">Tap the photo to set focus</p>
+        <!-- Focus peaking: red outlines on detail that is in focus. Preview only, never saved. -->
+        <button id="peak" class="chip" aria-pressed="false">Peaking</button>
+      </div>
     </div>
 
     <!-- View modes, only shown once a depth map exists -->
