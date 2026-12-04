@@ -117,6 +117,7 @@ function loadPhoto(src, w, h) {
   w = Math.round(w * k); h = Math.round(h * k);
   photo.width = w; photo.height = h;
   pctx.drawImage(src, 0, 0, w, h);
+  resetZoom();
   photoData = null;
   hasPhoto = true; depth = null; depthImg = null; bokehDirty = true;
   stopCamera();
@@ -291,6 +292,7 @@ function render() {
   const s = Math.min(1, screenPx / Math.max(photo.width, photo.height));
   view.width = Math.round(photo.width * s); view.height = Math.round(photo.height * s);
   draw(view, ctx, peaking);
+  applyZoom();
 }
 
 // Paint the current mode into any canvas at that canvas's size.
@@ -365,9 +367,26 @@ function drawCloud(cv, ctx) {
   }
 }
 
-// Drag to rotate in 3D mode.
-let drag = null, frame = 0;
-view.addEventListener('pointerdown', e => {
+// Preview-only pinch zoom and pan; exports retain the original framing.
+let zoom = 1, panX = 0, panY = 0;
+const pointers = new Map();
+let gesture = null, moved = false, multi = false;
+function applyZoom() {
+  const stage = $('stage');
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const fit = Math.min(w / (view.width || 1), h / (view.height || 1));
+  const bx = Math.max(0, (view.width * fit * zoom - w) / 2);
+  const by = Math.max(0, (view.height * fit * zoom - h) / 2);
+  panX = Math.max(-bx, Math.min(bx, panX));
+  panY = Math.max(-by, Math.min(by, panY));
+  view.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+}
+function resetZoom() { zoom = 1; panX = panY = 0; applyZoom(); }
+function pair() {
+  const [a,b] = [...pointers.values()];
+  return { x:(a.x+b.x)/2, y:(a.y+b.y)/2, d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)) };
+}
+function focusTap(e) {
   if (mode !== 'bokeh' || !depth) return;
   const uv = tapToImage(e); if (!uv) return;
   // Average a small neighbourhood so a tap on an edge does not pick a stray value.
@@ -380,16 +399,56 @@ view.addEventListener('pointerdown', e => {
   ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
   ring.classList.add('show'); setTimeout(() => ring.classList.remove('show'), 50);
   scheduleRender();
+}
+view.addEventListener('pointerdown', e => {
+  if (!hasPhoto) return;
+  if (!pointers.size) { moved = false; multi = false; }
+  pointers.set(e.pointerId, {x:e.clientX,y:e.clientY});
+  view.setPointerCapture(e.pointerId);
+  if (pointers.size >= 2) {
+    multi = true;
+    const p = pair();
+    gesture = {...p, zoom, panX, panY};
+  } else gesture = {x:e.clientX,y:e.clientY,panX,panY};
 });
-view.addEventListener('pointerdown', e => { if (mode === 'cloud') { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); } });
 view.addEventListener('pointermove', e => {
-  if (!drag) return;
-  yaw += (e.clientX - drag.x) * 0.008; pitch = Math.max(-1.2, Math.min(1.2, pitch - (e.clientY - drag.y) * 0.008));
-  drag = { x: e.clientX, y: e.clientY };
-  if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); });
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (pointers.size >= 2) {
+    const p = pair(), r = $('stage').getBoundingClientRect();
+    zoom = Math.max(1,Math.min(8,gesture.zoom*p.d/gesture.d));
+    const k = zoom/gesture.zoom;
+    const cx = r.left+r.width/2, cy = r.top+r.height/2;
+    panX = p.x-cx-(gesture.x-cx-gesture.panX)*k;
+    panY = p.y-cy-(gesture.y-cy-gesture.panY)*k;
+    applyZoom(); return;
+  }
+  if (!gesture || multi) return;
+  if (Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>6) moved=true;
+  if (!moved) return;
+  if (mode === 'cloud' && zoom === 1) {
+    yaw += (e.clientX-prev.x)*0.008;
+    pitch = Math.max(-1.2,Math.min(1.2,pitch-(e.clientY-prev.y)*0.008));
+    scheduleRender();
+  } else if (zoom>1) {
+    panX=gesture.panX+e.clientX-gesture.x;
+    panY=gesture.panY+e.clientY-gesture.y;
+    applyZoom();
+  }
 });
-view.addEventListener('pointerup', () => drag = null);
-view.addEventListener('pointercancel', () => drag = null);
+function finishPointer(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (!pointers.size) {
+    if (!multi && !moved && e.type==='pointerup') focusTap(e);
+    gesture=null;
+  } else if (pointers.size>=2) gesture={...pair(),zoom,panX,panY};
+}
+view.addEventListener('pointerup',finishPointer);
+view.addEventListener('pointercancel',finishPointer);
+view.addEventListener('lostpointercapture',finishPointer);
+window.addEventListener('resize',applyZoom);
 
 function setFocus(value) {
   focus = Math.max(0, Math.min(1, value));
