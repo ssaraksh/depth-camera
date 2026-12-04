@@ -238,7 +238,7 @@ function setDepth(raw) {
   depth = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i++) depth[i] = Number.isFinite(raw[i]) ? (raw[i] - lo) / span : 0;
   depthImg = null; bokehDirty = true;
-  focus = depth[((dh / 2) | 0) * dw + ((dw / 2) | 0)];   // start focused on the centre
+  setFocus(depth[((dh / 2) | 0) * dw + ((dw / 2) | 0)]);   // start focused on the centre
 }
 
 // ---------- Depth value with user adjustments ----------
@@ -375,7 +375,7 @@ view.addEventListener('pointerdown', e => {
   const cx = (uv[0] * (dw - 1)) | 0, cy = (uv[1] * (dh - 1)) | 0;
   for (let y = Math.max(0, cy - 2); y <= Math.min(dh - 1, cy + 2); y++)
     for (let x = Math.max(0, cx - 2); x <= Math.min(dw - 1, cx + 2); x++) { sum += depth[y * dw + x]; n++; }
-  focus = sum / n;
+  setFocus(sum / n);
   const ring = $('focusRing');
   ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
   ring.classList.add('show'); setTimeout(() => ring.classList.remove('show'), 50);
@@ -390,6 +390,19 @@ view.addEventListener('pointermove', e => {
 });
 view.addEventListener('pointerup', () => drag = null);
 view.addEventListener('pointercancel', () => drag = null);
+
+function setFocus(value) {
+  focus = Math.max(0, Math.min(1, value));
+  $('focusDepth').value = focus;
+  $('focusOut').textContent = Math.round(focus * 100) + '%';
+}
+$('focusDepth').oninput = () => { setFocus(num('focusDepth')); scheduleRender(); };
+$('toggleUI').onclick = () => {
+  const hidden = document.body.classList.toggle('clean-view');
+  $('toggleUI').setAttribute('aria-pressed', String(hidden));
+  $('toggleUI').setAttribute('aria-label', hidden ? 'Show controls' : 'Hide controls');
+  $('toggleUI').title = hidden ? 'Show controls' : 'Hide controls';
+};
 
 // Adjust sheet controls.
 $('aperture').oninput = () => updateIris();
