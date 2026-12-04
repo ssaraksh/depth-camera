@@ -34,6 +34,7 @@
     </button>
   </header>
 
+  <button id="toggleUI" class="icon" aria-label="Hide controls" aria-pressed="false" title="Hide controls"><svg viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/></svg></button>
   <div id="focusRing"></div>
 
   <!-- Status toast -->
@@ -65,6 +66,8 @@
         <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Bokeh amount">
         <span>f/1.4</span>
       </div>
+      <label class="mini">Focus distance <output id="focusOut">50%</output></label>
+      <div class="slide"><span>Far</span><input id="focusDepth" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Focus distance"><span>Near</span></div>
       <div class="hintRow">
         <p class="hint">Tap the photo to set focus</p>
         <!-- Focus peaking: red outlines on detail that is in focus. Preview only, never saved. -->
