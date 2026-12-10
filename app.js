@@ -46,7 +46,10 @@ function refreshUI() {
   $('captureRow').hidden = result;
   $('resultRow').hidden = !result;
   $('close').hidden = !result;
-  $('modes').hidden = !depth;
+  $('modes').hidden = !result || !depth;
+  $('bokehBar').hidden = !result || !depth || mode !== 'bokeh';
+  $('close').disabled = busy;
+  $('file').disabled = busy;
   $('shutter').disabled = busy || !stream;
   $('flip').disabled = busy || !stream;
   $('estimate').disabled = busy;
@@ -105,7 +108,11 @@ $('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'enviro
 
 // Back from a result to the live camera.
 $('close').onclick = () => {
-  hasPhoto = false; depth = null; view.hidden = true;
+  if (busy) return;
+  closeSheets();
+  hasPhoto = false; depth = null; depthImg = null; source = ''; mode = 'rgb';
+  resetZoom(); view.hidden = true;
+  refreshUI();
   startCamera();
 };
 
@@ -123,6 +130,7 @@ function loadPhoto(src, w, h) {
   stopCamera();
   view.hidden = false;
   setMode('rgb');
+  refreshUI();
 }
 
 $('shutter').onclick = async () => {
@@ -179,7 +187,7 @@ $('mirrorDepth').onclick=mirrorDepth;
 $('file').onchange = async e => {
   const f = e.target.files[0];
   e.target.value = '';
-  if (!f) return;
+  if (!f || busy) return;
   busy = true; refreshUI();
   try {
     toast('Reading photo…', 0);
@@ -424,9 +432,12 @@ function applyZoom() {
   const by = Math.max(0, (view.height * fit * zoom - h) / 2);
   panX = Math.max(-bx, Math.min(bx, panX));
   panY = Math.max(-by, Math.min(by, panY));
-  view.style.transform = `translate(${panX}px,${panY}px) scale(${zoom})`;
+  view.style.transform = zoom === 1 ? 'none' : `translate(${panX}px,${panY}px) scale(${zoom})`;
 }
-function resetZoom() { zoom = 1; panX = panY = 0; applyZoom(); }
+function resetZoom() {
+  pointers.clear(); gesture = null; moved = false; multi = false;
+  zoom = 1; panX = panY = 0; view.style.transform = 'none';
+}
 function pair() {
   const [a,b] = [...pointers.values()];
   return { x:(a.x+b.x)/2, y:(a.y+b.y)/2, d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)) };
