@@ -122,6 +122,12 @@ void main(){
   float w0 = 1.0 / max(c0 * c0, 0.25);
   vec4 acc = vec4(lin(col0) * w0, w0);
   float cocSum = c0 * w0;
+  // Separate near-field scattering from background blur. Coverage is the
+  // integral of the foreground discs, not a hard depth-mask boundary.
+  bool near0 = d0 > focus && c0 > 0.5;
+  vec4 nearAcc = vec4(0.0);
+  float nearCoverage = 0.0;
+  if (near0) { acc = vec4(0.0); cocSum = 0.0; }
 
   for (int i = 0; i < ${N}; i++) {
     float fi = float(i);
@@ -131,7 +137,11 @@ void main(){
     vec2 s = t - off / res;
     float ds = texture2D(dep, s).r;
     float cs = abs(ds - focus) * maxR;
-    if (ds < d0) cs = min(cs, c0);          // background never covers a nearer pixel
+    bool nearSample = ds > focus && cs > 0.5;
+    if (!nearSample && !near0 && ds < d0) cs = min(cs, c0);
+    // For the background behind an out-of-focus foreground silhouette,
+    // allow sharp background samples to supply the uncovered portion.
+    if (near0 && !nearSample) cs = max(cs, max(c0, 1.0));
     if (cs < 0.5) continue;
 
     // Where does this pixel sit inside the sample's own bokeh disc?
@@ -153,11 +163,23 @@ void main(){
     float peak = max(c.r, max(c.g, c.b));
     // Only near-clipped pixels (about 245+ of 255) are boosted, so white walls and paper stay put.
     c *= 1.0 + hi * 4.0 * smoothstep(0.85, 1.0, peak);
-    acc += vec4(c * w, w);
-    cocSum += cs * w;
+    if (nearSample) {
+      nearAcc += vec4(c * w, w);
+      nearCoverage += w * R * R / ${N}.0;
+    } else {
+      acc += vec4(c * w, w);
+      cocSum += cs * w;
+    }
   }
-  vec3 outc = pow(clamp(acc.rgb / acc.a, 0.0, 1.0), vec3(1.0 / 2.2));
-  gl_FragColor = vec4(outc, clamp(cocSum / acc.a / maxR, 0.0, 1.0));
+  vec3 base = acc.a > 0.00001 ? acc.rgb / acc.a : lin(col0);
+  float coverage = clamp(nearCoverage, 0.0, 1.0);
+  // Add a small centre contribution to avoid holes when the near blur is tiny.
+  if (near0 && nearAcc.a < 0.00001) { nearAcc = vec4(lin(col0), 1.0); coverage = 1.0; }
+  vec3 fg = nearAcc.a > 0.00001 ? nearAcc.rgb / nearAcc.a : base;
+  vec3 outc = pow(clamp(mix(base, fg, coverage), 0.0, 1.0), vec3(1.0 / 2.2));
+  float baseCoc = acc.a > 0.00001 ? cocSum / acc.a : c0;
+  float effective = max(baseCoc, coverage > 0.0 ? 3.0 : 0.0);
+  gl_FragColor = vec4(outc, clamp(effective / max(maxR, 0.001), 0.0, 1.0));
 }`;
 
 // The composite can draw one horizontal band of the image at a time
