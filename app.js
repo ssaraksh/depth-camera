@@ -221,15 +221,33 @@ async function loadModel() {
   toast('Loading AI model…', 0);
   const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1');
   env.allowLocalModels = false;
-  env.backends.onnx.wasm.numThreads = 1;      // iOS Safari has no cross-origin isolation
+  env.useBrowserCache = true;
+  env.backends.onnx.wasm.numThreads = 1;
+  // Request durable storage where Safari supports it. Keep model assets
+  // separate from the versioned app-shell cache so updates do not erase them.
+  try { await navigator.storage?.persist?.(); } catch {}
   const opts = {
     dtype: 'q8',
-    progress_callback: p => { if (p.status === 'progress') toast(`Downloading model ${Math.round(p.progress || 0)}%`, 0); },
+    progress_callback: p => { if (p.status === 'progress') toast(`Loading model ${Math.round(p.progress || 0)}%`, 0); },
   };
   const id = 'onnx-community/depth-anything-v2-small';
-  try { model = await pipeline('depth-estimation', id, { ...opts, device: navigator.gpu ? 'webgpu' : 'wasm' }); }
-  catch { model = await pipeline('depth-estimation', id, { ...opts, device: 'wasm' }); }
-  return model;
+  const devices = navigator.gpu ? ['webgpu', 'wasm'] : ['wasm'];
+  // Prefer existing cached weights, without a network request. Only fall
+  // back to downloads if a required model file is missing.
+  for (const device of devices) {
+    try {
+      model = await pipeline('depth-estimation', id, { ...opts, device, local_files_only: true });
+      toast('AI model loaded from local cache');
+      return model;
+    } catch (e) { console.info('Cached model unavailable', device, e); }
+  }
+  toast('Downloading missing AI model files…', 0);
+  for (const device of devices) {
+    try {
+      model = await pipeline('depth-estimation', id, { ...opts, device });
+      return model;
+    } catch (e) { if (device === devices.at(-1)) throw e; }
+  }
 }
 
 async function estimate() {
