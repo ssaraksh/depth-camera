@@ -110,76 +110,67 @@ vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
 
 void main(){
   vec2 t = fb(uv);
-  float d0 = texture2D(dep, t).r;
-  float c0 = abs(d0 - focus) * maxR;
-  float R = max(texture2D(tiles, t).r * maxR, c0);
-  vec3 col0 = texture2D(img, t).rgb;
-  if (R < 0.5) { gl_FragColor = vec4(col0, 0.0); return; }
+  float d0 = texture2D(dep,t).r;
+  float c0 = abs(d0-focus)*maxR;
+  float R = min(maxR, max(texture2D(tiles,t).r*maxR,c0)+1.0);
+  vec3 center = lin(texture2D(img,t).rgb);
+  if(maxR<0.5 || R<0.5){ gl_FragColor=vec4(center,0.0); return; }
 
-  // Random rotation of the sampling spiral per pixel turns sampling patterns
-  // into fine, film-like grain instead of visible dots.
-  float rot = hash(t * res) * 6.2831853;
-  float w0 = 1.0 / max(c0 * c0, 0.25);
-  vec4 acc = vec4(lin(col0) * w0, w0);
-  float cocSum = c0 * w0;
-  // Separate near-field scattering from background blur. Coverage is the
-  // integral of the foreground discs, not a hard depth-mask boundary.
-  bool near0 = d0 > focus && c0 > 0.5;
-  vec4 nearAcc = vec4(0.0);
-  float nearCoverage = 0.0;
-  if (near0) { acc = vec4(0.0); cocSum = 0.0; }
-
-  for (int i = 0; i < ${N}; i++) {
-    float fi = float(i);
-    float r = sqrt((fi + 0.5) / ${N}.0);
-    float a = fi * 2.3999632 + rot;
-    vec2 off = vec2(cos(a), sin(a)) * r * R;
-    vec2 s = t - off / res;
-    float ds = texture2D(dep, s).r;
-    float cs = abs(ds - focus) * maxR;
-    bool nearSample = ds > focus && cs > 0.5;
-    if (!nearSample && !near0 && ds < d0) cs = min(cs, c0);
-    // For the background behind an out-of-focus foreground silhouette,
-    // allow sharp background samples to supply the uncovered portion.
-    if (near0 && !nearSample) cs = max(cs, max(c0, 1.0));
-    if (cs < 0.5) continue;
-
-    // Where does this pixel sit inside the sample's own bokeh disc?
-    vec2 pn = off / cs;
-    float rr = length(pn);
-    float e = edgeR(pn);
-    float cover = clamp((e - rr) * cs + 0.5, 0.0, 1.0);
-    // Cat-eye: the disc is clipped by a second circle shifted toward the frame centre.
-    vec2 q = (s - 0.5) * 2.0;
-    cover *= clamp((1.0 - length(pn + q * swirl)) * cs + 0.5, 0.0, 1.0);
-    if (cover <= 0.0) continue;
-
-    float rp = rr / e;
-    float shade = max(0.05, 1.0 + rim * (2.0 * rp * rp - 1.0));
-    float w = cover * shade / (cs * cs);
-
-    vec3 c = lin(texture2D(img, s).rgb);
-    // Clipped highlights were brighter than the sensor could record: give them back energy.
-    float peak = max(c.r, max(c.g, c.b));
-    // Only near-clipped pixels (about 245+ of 255) are boosted, so white walls and paper stay put.
-    c *= 1.0 + hi * 4.0 * smoothstep(0.85, 1.0, peak);
-    if (nearSample) {
-      nearAcc += vec4(c * w, w);
-      nearCoverage += w * R * R / ${N}.0;
-    } else {
-      acc += vec4(c * w, w);
-      cocSum += cs * w;
-    }
+  // Local surface, occluding foreground and disoccluded background.
+  // Normalized aperture integrals in linear light.
+  float rot=hash(t*res)*6.2831853;
+  float area=R*R/${N}.0;
+  float localR=max(c0,0.65);
+  float localSeed=min(1.0,area/(localR*localR));
+  vec4 localAcc=vec4(center*localSeed,localSeed);
+  vec4 fgAcc=vec4(0.0), backAcc=vec4(0.0);
+  float tolerance=max(0.008,1.5/max(maxR,1.0));
+  for(int i=0;i<${N};i++){
+    float fi=float(i);
+    float r=sqrt((fi+0.5)/${N}.0);
+    float a=fi*2.3999632+rot;
+    vec2 off=vec2(cos(a),sin(a))*r*R;
+    vec2 q=clamp(t-off/res,0.0,1.0);
+    float ds=texture2D(dep,q).r;
+    float cs=abs(ds-focus)*maxR;
+    float front=smoothstep(tolerance,2.0*tolerance,ds-d0);
+    float behind=smoothstep(tolerance,2.0*tolerance,d0-ds);
+    float same=1.0-max(front,behind);
+    vec3 col=lin(texture2D(img,q).rgb);
+    // Optional gentle artistic highlight expansion, disabled by default.
+    float p=max(col.r,max(col.g,col.b));
+    col *= 1.0+hi*0.15*smoothstep(0.96,1.0,p);
+    float radius=max(cs,0.65);
+    vec2 pn=off/radius;
+    float edge=edgeR(pn);
+    float rr=length(pn);
+    float cover=clamp((edge-rr)*radius+0.5,0.0,1.0);
+    cover*=clamp((1.0-length(pn+(q-0.5)*2.0*swirl))*radius+0.5,0.0,1.0);
+    float shade=max(0.05,1.0+rim*(2.0*pow(min(rr/edge,1.0),2.0)-1.0));
+    // Approximate aperture area normalization, including polygon area.
+    float polygon=blades>2.5?sin(6.2831853/blades)*blades/6.2831853:1.0;
+    float norm=mix(polygon,1.0,roundness);
+    float w=area*cover*shade/(radius*radius*max(norm,0.4));
+    localAcc+=vec4(col,1.0)*w*same;
+    fgAcc+=vec4(col,1.0)*w*front*smoothstep(0.5,1.5,cs);
+    // Approximate unavailable background behind a defocused near edge.
+    float fillR=max(c0,radius);
+    float fill=clamp(1.0-length(off)/max(fillR,0.65),0.0,1.0);
+    backAcc+=vec4(col,1.0)*area*fill*behind/(fillR*fillR);
   }
-  vec3 base = acc.a > 0.00001 ? acc.rgb / acc.a : lin(col0);
-  float coverage = clamp(nearCoverage, 0.0, 1.0);
-  // Add a small centre contribution to avoid holes when the near blur is tiny.
-  if (near0 && nearAcc.a < 0.00001) { nearAcc = vec4(lin(col0), 1.0); coverage = 1.0; }
-  vec3 fg = nearAcc.a > 0.00001 ? nearAcc.rgb / nearAcc.a : base;
-  vec3 outc = pow(clamp(mix(base, fg, coverage), 0.0, 1.0), vec3(1.0 / 2.2));
-  float baseCoc = acc.a > 0.00001 ? cocSum / acc.a : c0;
-  float effective = max(baseCoc, coverage > 0.0 ? 3.0 : 0.0);
-  gl_FragColor = vec4(outc, clamp(effective / max(maxR, 0.001), 0.0, 1.0));
+  vec3 local=localAcc.rgb/max(localAcc.a,0.00001);
+  float localMix=smoothstep(0.5,2.0,c0);
+  // Only uncover background where the foreground aperture coverage is partial.
+  if(d0>focus && backAcc.a>0.00001){
+    float uncovered=clamp(1.0-localAcc.a,0.0,1.0)*localMix;
+    local=mix(local,backAcc.rgb/backAcc.a,uncovered);
+  }
+  float fgMix=clamp(fgAcc.a,0.0,1.0);
+  vec3 fg=fgAcc.rgb/max(fgAcc.a,0.00001);
+  float alpha=fgMix+(1.0-fgMix)*localMix;
+  vec3 blurred=(fg*fgMix+local*localMix*(1.0-fgMix))/max(alpha,0.00001);
+  // RGB stores linear-light colour, alpha stores actual blur coverage.
+  gl_FragColor=vec4(clamp(blurred,0.0,1.0),alpha);
 }`;
 
 // The composite can draw one horizontal band of the image at a time
@@ -196,8 +187,8 @@ void main(){
   vec3 sharp = texture2D(img, t).rgb;
   vec4 b = texture2D(blur, t);
   float c0 = abs(texture2D(dep, t).r - focus) * maxR;
-  float m = smoothstep(0.7, 3.0, max(c0, b.a * maxR));
-  vec3 col = mix(sharp, b.rgb, m);
+  float m = b.a;
+  vec3 col = pow(clamp(mix(pow(sharp,vec3(2.2)), b.rgb, m),0.0,1.0),vec3(1.0/2.2));
   if (peak > 0.5) {
     // Sobel edge strength of the sharp photo, kept only where the lens is in focus.
     float tl = luma(t + px * vec2(-1.0, -1.0)), tc = luma(t + px * vec2(0.0, -1.0)), tr = luma(t + px * vec2(1.0, -1.0));
@@ -206,7 +197,7 @@ void main(){
     float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
     float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
     float edge = smoothstep(0.25, 0.6, length(vec2(gx, gy)));
-    float inFocus = 1.0 - smoothstep(0.6, 1.8, max(c0, b.a * maxR));
+    float inFocus = 1.0 - smoothstep(0.6, 1.8, max(c0, b.a * 3.0));
     col = mix(col, vec3(1.0, 0.15, 0.1), edge * inFocus);
   }
   gl_FragColor = vec4(col, 1.0);
@@ -316,8 +307,12 @@ export class Bokeh {
   // highlights 0..3, character: one of CHARACTERS.
   // outW x outH: output size (screen size for preview, photo size for export).
   // Blur passes only; call before composite().
-  prepare(amount, focus, blades, roundness, highlights = 1, character = CHARACTERS.modern) {
-    const b = this.blurT, frac = amount * 0.06;      // largest blur = 6% of the long side
+  prepare(amount, focus, blades, roundness, highlights = 0, character = CHARACTERS.modern) {
+    const b = this.blurT;
+    // Relative disparity is proportional to inverse distance; aperture diameter
+    // scales with 1/f-number. Calibrated metric distance is not available.
+    const fNumber = 16 * Math.pow(1.4 / 16, amount);
+    const frac = 0.06 * (1/fNumber - 1/16) / (1/1.4 - 1/16);      // largest blur = 6% of the long side
     const maxRb = frac * Math.max(b.w, b.h);
     const common = { focus, res: [b.w, b.h], maxR: maxRb };
     this.draw(this.tile, this.tiles, { dep: this.refT.tex }, { ...common, tile: this.tileSize });
