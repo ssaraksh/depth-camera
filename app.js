@@ -147,7 +147,34 @@ function depthFromImage(im) {
   const d = new Float32Array(dw * dh);
   for (let i = 0; i < d.length; i++) d[i] = px[i * 4];
   setDepth(d);
+  // Safari may orient the primary image but leave the auxiliary image in sensor order.
+  const ratio = photo.width / photo.height;
+  const normal = Math.abs(Math.log((dw / dh) / ratio));
+  const turned = Math.abs(Math.log((dh / dw) / ratio));
+  if (turned + 0.15 < normal) rotateDepth(1, false);
 }
+
+function rotateDepth(turn, redraw = true) {
+  if (!depth) return;
+  const w = dw, h = dh, out = new Float32Array(depth.length);
+  for (let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const nx = turn > 0 ? h-1-y : y;
+    const ny = turn > 0 ? x : w-1-x;
+    out[ny*h+nx] = depth[y*w+x];
+  }
+  dw=h; dh=w; depth=out;
+  depthImg=null; bokehDirty=true;
+  if (redraw) { render(); toast(`Depth map rotated • ${dw}×${dh}`); }
+}
+function mirrorDepth() {
+  if (!depth) return;
+  const out=new Float32Array(depth.length);
+  for(let y=0;y<dh;y++) for(let x=0;x<dw;x++) out[y*dw+x]=depth[y*dw+dw-1-x];
+  depth=out; depthImg=null; bokehDirty=true; render();
+}
+$('rotateLeft').onclick=()=>rotateDepth(-1);
+$('rotateRight').onclick=()=>rotateDepth(1);
+$('mirrorDepth').onclick=mirrorDepth;
 
 $('file').onchange = async e => {
   const f = e.target.files[0];
