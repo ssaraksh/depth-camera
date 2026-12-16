@@ -383,6 +383,7 @@ function draw(cv, c, peak = false) {
 function drawBokeh(cv, c, peak) {
   try {
     bokeh ||= new Bokeh();
+    bokeh.fade = $('fade').checked;
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
     bokeh.prepare(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
     const W = cv.width, H = cv.height, BAND = cv === view ? H : 512;
@@ -568,10 +569,14 @@ function updateIris() {
 }
 document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
   lensChar = b.dataset.char;
-  $('lookOut').textContent = b.textContent;
+  $('lookOut').textContent = b.textContent + ($('fade').checked ? ' • warm' : '');
   document.querySelectorAll('[data-char]').forEach(x => x.classList.toggle('on', x === b));
   scheduleRender();
 });
+$('fade').onchange = () => {
+  $('lookOut').textContent = document.querySelector('[data-char].on').textContent + ($('fade').checked ? ' • warm' : '');
+  scheduleRender();
+};
 $('peak').onclick = () => {
   peaking = !peaking;
   $('peak').setAttribute('aria-pressed', peaking);

@@ -143,6 +143,8 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .tabs button.on b { color: var(--accent); }
 #peak[aria-pressed=true] b { color: #ff6b5e; }
 .sheetTabs { margin: 0 0 18px; }
+.fadeSwitch { margin-top: 10px; font-size: 13px; }
+.fadeSwitch span { transform: scale(.8); transform-origin: left center; margin-right: -8px; }
 .hint.left { text-align: left; margin-top: 6px; }
 .lensChar { margin: 0; }
 .lensChar button { font-size: 12px; padding: 6px 0; }

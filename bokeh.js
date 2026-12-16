@@ -18,6 +18,13 @@
 //   rim   > 0 : bright outline (soap-bubble lenses like the Trioplan)
 //   rim   < 0 : bright centre, soft edge (apodization / "creamy" lenses)
 //   swirl > 0 : cat-eye discs toward the frame edges (swirly lenses like the Helios 44)
+//   rimF      : rim used in front of the focus plane. Under-corrected spherical
+//               aberration gives bright-ringed discs behind focus and soft,
+//               creamy ones in front; rimF lets the two sides differ.
+//   ring      : how thin the bright rim is (2 = broad, 8 = thin soap bubble)
+//   glint     : gain (x) for small isolated highlights (sparkles, dew),
+//               so they bloom into full discs the way real specular points do
+//   haze      : veiling glow over the whole frame, like an old uncoated lens
 
 const N = 160;                // samples per pixel in the blur pass
 const BLUR_RES = 960;         // long side of the blur buffer in pixels
@@ -35,11 +42,15 @@ export function aperture(blades, roundness) {
   };
 }
 
+const BASE = { swirl: 0, ring: 2, glint: 0, haze: 0 };
 export const CHARACTERS = {
-  modern: { rim: 0.15, swirl: 0 },     // clean, evenly lit discs
-  creamy: { rim: -0.85, swirl: 0 },    // soft-edged, smooth backgrounds
-  bubble: { rim: 0.9, swirl: 0 },      // bright-ringed soap bubbles
-  swirly: { rim: 0.35, swirl: 0.55 },  // cat-eye discs swirling around the centre
+  modern: { ...BASE, rim: 0.15, rimF: 0.15 },                 // clean, evenly lit discs
+  creamy: { ...BASE, rim: -0.85, rimF: -0.85 },               // soft-edged, smooth backgrounds
+  bubble: { ...BASE, rim: 0.9, rimF: 0.9, ring: 5 },          // bright-ringed soap bubbles
+  swirly: { ...BASE, rim: 0.35, rimF: 0.35, swirl: 0.55 },    // cat-eye discs swirling around the centre
+  // Old manual-focus lens wide open: thin bright rings behind focus, soft blur
+  // in front, mild cat-eye toward the corners, glowing sparkles and some haze.
+  vintage: { rim: 0.9, rimF: -0.6, ring: 4, swirl: 0.3, glint: 60, haze: 0.22 },
 };
 
 // ---------- Shaders ----------
@@ -92,10 +103,46 @@ void main(){
   gl_FragColor = vec4(acc / wsum, 0.0, 0.0, 1.0);
 }`;
 
+// Once per photo at blur resolution: copy the colour and mark small isolated
+// highlights in alpha (bright, and clearly brighter than a ring around them).
+// Large bright areas such as snow or sky are not marked, so they do not glow.
+const SPEC_FS = COMMON + `
+uniform sampler2D img;
+uniform vec2 res;
+float L(vec2 q){ return dot(texture2D(img, q).rgb, vec3(0.299, 0.587, 0.114)); }
+void main(){
+  vec2 t = fb(uv);
+  vec3 c = texture2D(img, t).rgb;
+  float l = dot(c, vec3(0.299, 0.587, 0.114)), ring = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * 0.785398;
+    ring += L(t + vec2(cos(a), sin(a)) * 3.0 / res);
+  }
+  ring /= 8.0;
+  float spec = smoothstep(0.7, 0.95, l) * smoothstep(0.06, 0.2, l - ring);
+  gl_FragColor = vec4(c, spec);
+}`;
+
+// Second step: spread each marked sparkle over a small Gaussian footprint
+// (energy kept, x4 for 8-bit precision). The blur pass only takes 160 samples,
+// so a one-pixel sparkle would otherwise turn into a speckled, grainy disc.
+const SPREAD_FS = COMMON + `
+uniform sampler2D img, mask;
+uniform vec2 res;
+void main(){
+  vec2 t = fb(uv);
+  float acc = 0.0;
+  for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) {
+    vec2 o = vec2(float(i), float(j));
+    acc += texture2D(mask, t + o / res).a * exp(-dot(o, o) / 8.0) / 25.13;   // sigma 2 px
+  }
+  gl_FragColor = vec4(texture2D(img, t).rgb, min(1.0, acc * 4.0));
+}`;
+
 const BLUR_FS = COMMON + `
 uniform sampler2D img, dep, tiles;
 uniform vec2 res;
-uniform float maxR, focus, hi, blades, roundness, rim, swirl;
+uniform float maxR, focus, hi, blades, roundness, rim, rimF, ring, swirl, glint;
 
 // Distance from centre to the aperture edge in direction pn (unit disc = 1).
 float edgeR(vec2 pn){
@@ -136,17 +183,22 @@ void main(){
     float front=smoothstep(tolerance,2.0*tolerance,ds-d0);
     float behind=smoothstep(tolerance,2.0*tolerance,d0-ds);
     float same=1.0-max(front,behind);
-    vec3 col=lin(texture2D(img,q).rgb);
-    // Optional gentle artistic highlight expansion, disabled by default.
+    vec4 src=texture2D(img,q);
+    vec3 col=lin(src.rgb);
+    // Optional gentle artistic highlight expansion, disabled by default,
+    // plus the glint boost for isolated sparkles (alpha of the spec pass).
     float p=max(col.r,max(col.g,col.b));
     col *= 1.0+hi*0.15*smoothstep(0.96,1.0,p);
+    // Spread sparkle energy (alpha / 4) adds light, tinted a little by the local colour.
+    col += (hi*6.0+glint)*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
     float radius=max(cs,0.65);
     vec2 pn=off/radius;
     float edge=edgeR(pn);
     float rr=length(pn);
     float cover=clamp((edge-rr)*radius+0.5,0.0,1.0);
     cover*=clamp((1.0-length(pn+(q-0.5)*2.0*swirl))*radius+0.5,0.0,1.0);
-    float shade=max(0.05,1.0+rim*(2.0*pow(min(rr/edge,1.0),2.0)-1.0));
+    float rs=ds<focus?rim:rimF;            // behind focus vs in front of it
+    float shade=max(0.05,1.0+rs*(2.0*pow(min(rr/edge,1.0),ring)-1.0));
     // Approximate aperture area normalization, including polygon area.
     float polygon=blades>2.5?sin(6.2831853/blades)*blades/6.2831853:1.0;
     float norm=mix(polygon,1.0,roundness);
@@ -178,8 +230,8 @@ void main(){
 // Focus peaking: where the photo has fine detail and the pixel is in focus,
 // paint it red, like the peaking overlay on a mirrorless camera.
 const COMP_FS = COMMON + `
-uniform sampler2D img, dep, blur;
-uniform float maxR, focus, peak;   // maxR in output pixels, peak 0 or 1
+uniform sampler2D img, dep, blur, small;
+uniform float maxR, focus, peak, haze, fade;   // maxR in output pixels, peak and fade 0 or 1
 uniform vec2 band, px;             // px = one output pixel in uv units
 float luma(vec2 p){ return dot(texture2D(img, p).rgb, vec3(0.299, 0.587, 0.114)); }
 void main(){
@@ -188,7 +240,28 @@ void main(){
   vec4 b = texture2D(blur, t);
   float c0 = abs(texture2D(dep, t).r - focus) * maxR;
   float m = b.a;
-  vec3 col = pow(clamp(mix(pow(sharp,vec3(2.2)), b.rgb, m),0.0,1.0),vec3(1.0/2.2));
+  vec3 lc = mix(pow(sharp,vec3(2.2)), b.rgb, m);
+  if (haze > 0.0) {
+    // Veiling glow: a wide soft blur of the frame added on top in linear light,
+    // weighted toward bright areas, while the image itself loses some contrast.
+    vec3 g = vec3(0.0);
+    for (int i = 0; i < 12; i++) {
+      float a = float(i) * 2.3999632, r = 0.012 + 0.03 * float(i) / 11.0;
+      g += pow(texture2D(small, t + vec2(cos(a), sin(a) * px.x / px.y) * r).rgb, vec3(2.2));
+    }
+    g /= 12.0;
+    lc = lc * (1.0 - 0.35 * haze) + g * haze * (0.35 + 0.8 * dot(g, vec3(0.33)));
+  }
+  vec3 col = pow(clamp(lc,0.0,1.0),vec3(1.0/2.2));
+  if (fade > 0.5) {
+    // Warm, faded film look: a little less saturation, lifted warm blacks,
+    // highlights pulled down and blue reduced, like old colour negative stock.
+    float l = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(vec3(l), col, 0.78);
+    // Warmth fades out toward the highlights so whites (snow, sky) stay near neutral.
+    vec3 gain = mix(vec3(0.95, 0.89, 0.76), vec3(0.93, 0.92, 0.89), smoothstep(0.45, 0.95, l));
+    col = vec3(0.07, 0.055, 0.035) + col * gain;
+  }
   if (peak > 0.5) {
     // Sobel edge strength of the sharp photo, kept only where the lens is in focus.
     float tl = luma(t + px * vec2(-1.0, -1.0)), tc = luma(t + px * vec2(0.0, -1.0)), tr = luma(t + px * vec2(1.0, -1.0));
@@ -214,6 +287,8 @@ export class Bokeh {
     this.blurP = this.program(BLUR_FS);
     this.comp = this.program(COMP_FS);
     this.refine = this.program(REFINE_FS);
+    this.specP = this.program(SPEC_FS);
+    this.spreadP = this.program(SPREAD_FS);
     this.fullTex = this.texture(); this.smallTex = this.texture(); this.depTex = this.texture();
   }
 
@@ -278,6 +353,10 @@ export class Bokeh {
     this.tileSize = 16;
     this.tiles = this.target(Math.ceil(bw / this.tileSize), Math.ceil(bh / this.tileSize));
     this.blurT = this.target(bw, bh);
+    this.maskT = this.target(bw, bh);
+    this.specT = this.target(bw, bh);
+    this.draw(this.specP, this.maskT, { img: this.smallTex }, { res: [bw, bh] });
+    this.draw(this.spreadP, this.specT, { img: this.smallTex, mask: this.maskT.tex }, { res: [bw, bh] });
 
     // Edge-aware upsampled depth, computed once here because it does not depend on focus.
     const sr = Math.min(1, REFINE_RES / Math.max(photo.width, photo.height));
@@ -316,23 +395,25 @@ export class Bokeh {
     const maxRb = frac * Math.max(b.w, b.h);
     const common = { focus, res: [b.w, b.h], maxR: maxRb };
     this.draw(this.tile, this.tiles, { dep: this.refT.tex }, { ...common, tile: this.tileSize });
-    this.draw(this.blurP, b, { img: this.smallTex, dep: this.refT.tex, tiles: this.tiles.tex }, {
-      ...common, hi: highlights, blades, roundness, rim: character.rim, swirl: character.swirl,
+    this.draw(this.blurP, b, { img: this.specT.tex, dep: this.refT.tex, tiles: this.tiles.tex }, {
+      ...common, hi: highlights, blades, roundness, rim: character.rim, rimF: character.rimF ?? character.rim,
+      ring: character.ring ?? 2, swirl: character.swirl, glint: character.glint ?? 0,
     });
-    this.state = { focus, frac };
+    this.state = { focus, frac, haze: character.haze ?? 0 };
   }
 
   // Draw rows y0..y0+bandH of an outW x outH result into this.canvas (outW x bandH).
   composite(outW, outH, y0 = 0, bandH = outH, peak = false) {
     if (this.canvas.width !== outW || this.canvas.height !== bandH) { this.canvas.width = outW; this.canvas.height = bandH; }
-    const { focus, frac } = this.state;
-    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex }, {
-      focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0,
+    const { focus, frac, haze } = this.state, fade = this.fade ? 1 : 0;
+    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex, small: this.smallTex }, {
+      focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0, haze, fade,
       band: [y0 / outH, bandH / outH], px: [1 / outW, 1 / outH],
     });
     return this.canvas;
   }
 
+  // fade: set true for the warm, faded colour grade (applies to preview and export).
   // Shrink the output canvas to free GPU memory after a big export.
   release() { this.canvas.width = this.canvas.height = 1; }
 }
