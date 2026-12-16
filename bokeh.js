@@ -105,7 +105,29 @@ void main(){
     float w = ws * wr + 1e-5;
     acc += texture2D(dep, q).r * w; wsum += w;
   }
-  gl_FragColor = vec4(acc / wsum, 0.0, 0.0, 1.0);
+  float mean = acc / wsum;
+  // At an object edge (hair against a far wall) the average above gives an
+  // in-between depth that belongs to nothing. The blur then treats that band
+  // as a separate layer floating between subject and background and smears
+  // it outwards: a noisy, ghostly fringe around hair. So where the texels
+  // split into a clearly near and a clearly far group, take the group with
+  // more weight (better colour match) instead of the average. Smooth depth
+  // changes (a floor, a wall at an angle) have no such split and keep the mean.
+  float hiA = 0.0, hiW = 0.0, loA = 0.0, loW = 0.0;
+  for (int j = -2; j <= 3; j++) for (int i = -2; i <= 3; i++) {
+    vec2 k = base + vec2(float(i), float(j));
+    vec2 q = (k + 0.5) / lowRes;
+    vec2 dd = k - p;
+    vec3 dc = texture2D(small, q).rgb - c0;
+    float w = exp(-dot(dd, dd) / 2.88) * exp(-dot(dc, dc) / 0.0128) + 1e-5;
+    float d = texture2D(dep, q).r;
+    if (d > mean) { hiA += d * w; hiW += w; } else { loA += d * w; loW += w; }
+  }
+  float hi = hiW > 0.0 ? hiA / hiW : mean, lo = loW > 0.0 ? loA / loW : mean;
+  // Soft choice where both groups match about equally (anti-aliased edge).
+  float snapped = mix(lo, hi, smoothstep(0.35, 0.65, hiW / (hiW + loW)));
+  float split = smoothstep(0.04, 0.12, hi - lo);
+  gl_FragColor = vec4(mix(mean, snapped, split), 0.0, 0.0, 1.0);
 }`;
 
 // Once per photo at blur resolution: copy the colour and mark small isolated
@@ -190,7 +212,7 @@ void main(){
   float c0 = abs(d0-focus)*maxR;
   float R = min(maxR, max(texture2D(tiles,t).r*maxR,c0)+1.0);
   vec3 center = lin(texture2D(img,t).rgb);
-  if(maxR<0.5 || R<0.5){ gl_FragColor=vec4(center,0.0); return; }
+  if(maxR<0.5 || R<0.5){ gl_FragColor=vec4(0.0); return; }
 
   // Local surface, occluding foreground and disoccluded background.
   // Normalized aperture integrals in linear light.
@@ -260,7 +282,17 @@ void main(){
     backAcc+=vec4(col,1.0)*area*fill*behind/(fillR*fillR);
   }
   vec3 local=localAcc.rgb/max(localAcc.a,0.00001);
-  float localMix=smoothstep(0.5,2.0,c0);
+  // How much this pixel is blurred. One blur pixel covers about 2x2 texels of
+  // the edge-refined depth, and around fine hair those texels flip between
+  // hair and background. Reading only the centre made neighbouring pixels
+  // either fully sharp or fully blurred: a dotted, noisy fringe. Averaging
+  // over the footprint gives a soft partial blur there instead.
+  vec2 hp=0.5/res;
+  float localMix=0.2*(smoothstep(0.5,2.0,c0)
+    +smoothstep(0.5,2.0,abs(texture2D(dep,t+vec2(-hp.x,-hp.y)).r-focus)*maxR)
+    +smoothstep(0.5,2.0,abs(texture2D(dep,t+vec2( hp.x,-hp.y)).r-focus)*maxR)
+    +smoothstep(0.5,2.0,abs(texture2D(dep,t+vec2(-hp.x, hp.y)).r-focus)*maxR)
+    +smoothstep(0.5,2.0,abs(texture2D(dep,t+vec2( hp.x, hp.y)).r-focus)*maxR));
   // Where this surface only partly covers the pixel (the soft edge of a blurred
   // object), let what lies behind it show through. Applies on both sides of
   // focus, so blurred background objects (a gull, a pier) get soft outlines
@@ -273,8 +305,12 @@ void main(){
   vec3 fg=fgAcc.rgb/max(fgAcc.a,0.00001);
   float alpha=fgMix+(1.0-fgMix)*localMix;
   vec3 blurred=(fg*fgMix+local*localMix*(1.0-fgMix))/max(alpha,0.00001);
-  // RGB stores linear-light colour, alpha stores actual blur coverage.
-  gl_FragColor=vec4(clamp(blurred,0.0,1.0),alpha);
+  // Alpha stores how much this pixel is blurred; RGB stores the blurred
+  // linear-light colour premultiplied by alpha. Premultiplied, sharp pixels
+  // (alpha 0) add nothing when the composite scales this buffer up, so the
+  // hair colour of a sharp edge pixel does not bleed into its blurred
+  // neighbours as blotches.
+  gl_FragColor=vec4(clamp(blurred,0.0,1.0)*alpha,alpha);
 }`;
 
 // The composite can draw one horizontal band of the image at a time
@@ -285,14 +321,33 @@ const COMP_FS = COMMON + `
 uniform sampler2D img, dep, blur, small, spec;
 uniform float maxR, focus, peak, haze, fade, streak;   // maxR in output pixels, peak and fade 0 or 1
 uniform vec2 band, px;             // px = one output pixel in uv units
+uniform vec2 blurRes;              // size of the blur buffer in pixels
+uniform float toBlur;              // blur buffer pixels per output pixel
 float luma(vec2 p){ return dot(texture2D(img, p).rgb, vec3(0.299, 0.587, 0.114)); }
+// Blur amount 0..1 from the edge-refined depth at one point (same curve as the blur pass).
+float mixAt(vec2 p){ return smoothstep(0.5, 2.0, abs(texture2D(dep, p).r - focus) * maxR * toBlur); }
 void main(){
   vec2 t = vec2(uv.x, band.x + uv.y * band.y);
   vec3 sharp = texture2D(img, t).rgb;
   vec4 b = texture2D(blur, t);
   float c0 = abs(texture2D(dep, t).r - focus) * maxR;
   float m = b.a;
-  vec3 lc = mix(pow(sharp,vec3(2.2)), b.rgb, m);
+  // The blur buffer is coarser than the output, so on its own it can only make
+  // a soft band where fine hair meets the background, and that band shows the
+  // sharp background and its noise at half strength. Add back the fine detail
+  // of the sharp/blur decision from the full-detail depth: this pixel's value
+  // minus the average over one blur pixel. Hair strands stay sharp, the gaps
+  // between them get the blur.
+  vec2 hp = 0.5 / blurRes;
+  float mc = mixAt(t);
+  float ma = 0.2 * (mc + mixAt(t + vec2(-hp.x, -hp.y)) + mixAt(t + vec2(hp.x, -hp.y))
+                       + mixAt(t + vec2(-hp.x, hp.y)) + mixAt(t + vec2(hp.x, hp.y)));
+  m = clamp(m + mc - ma, 0.0, 1.0);
+  // Un-premultiply the blurred colour. Where the buffer has almost no blur
+  // (alpha near 0) there is no blurred colour to use, so stay with the photo.
+  vec3 sl = pow(sharp, vec3(2.2));
+  vec3 bc = mix(sl, b.rgb / max(b.a, 0.004), smoothstep(0.0, 0.03, b.a));
+  vec3 lc = mix(sl, bc, m);
   if (haze > 0.0) {
     // Veiling glow: a wide soft blur of the frame added on top in linear light,
     // weighted toward bright areas, while the image itself loses some contrast.
@@ -480,6 +535,7 @@ export class Bokeh {
     this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex, small: this.smallTex, spec: this.streakB.tex }, {
       focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0, haze, fade, streak,
       band: [y0 / outH, bandH / outH], px: [1 / outW, 1 / outH],
+      blurRes: [this.blurT.w, this.blurT.h], toBlur: this.blurT.w / outW,
     });
     return this.canvas;
   }
