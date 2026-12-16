@@ -37,14 +37,25 @@ function fromMPF(b, tiff) {
   if (!entries) return null;
 
   // Entry 0 is the main image; check the others for depth XMP.
+  // Apple stores several extra images here (HDR gain map, mattes, depth), all
+  // described with the same "apdi" XMP namespace. Only the image whose
+  // AuxiliaryImageType says depth or disparity is the depth map. The HDR gain
+  // map in particular looks like a grey copy of the photo and must be skipped.
   for (let i = 1; i < count; i++) {
     const e = entries + i * 16, size = u32(e + 4), off = tiff + u32(e + 8);
     if (off + size > b.length) continue;
     const img = b.subarray(off, off + size);
     const head = new TextDecoder('latin1').decode(img.subarray(0, Math.min(size, 65536)));
-    if (/depthData|apdi:|Disparity|AuxiliaryImageType.*depth/i.test(head) && !/Matte/i.test(head.match(/AuxiliaryImageType[^>]*/)?.[0] || '')) {
-      return { blob: new Blob([img], { type: 'image/jpeg' }), urn: 'jpeg-mpf' };
-    }
+    if (isDepthXMP(head)) return { blob: new Blob([img], { type: 'image/jpeg' }), urn: 'jpeg-mpf' };
   }
   return null;
+}
+
+// The AuxiliaryImageType value, written either as an element
+// (<apdi:AuxiliaryImageType>disparity</...>) or as an attribute (="disparity").
+function isDepthXMP(xmp) {
+  const m = xmp.match(/AuxiliaryImageType(?:>|="|=')([^<"']*)/);
+  if (m) return /depth|disparity/i.test(m[1]) && !/matte|gainmap/i.test(m[1]);
+  // No type given: accept only Apple's depthData description, never mattes or gain maps.
+  return /depthData:/i.test(xmp) && !/matte|gainmap|HDRGainMap/i.test(xmp);
 }
