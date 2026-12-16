@@ -172,8 +172,16 @@ void main(){
   float localR=max(c0,0.65);
   float localSeed=min(1.0,area/(localR*localR));
   vec4 localAcc=vec4(center*localSeed,localSeed);
+  // Coverage of this pixel by its own surface, without the rim shading, so a
+  // bright-ringed look does not make the inside of blurred objects see-through.
+  float localCov=localSeed;
   vec4 fgAcc=vec4(0.0), backAcc=vec4(0.0);
-  float tolerance=max(0.008,1.5/max(maxR,1.0));
+  // Which samples count as the same surface. A sharp pixel only mixes with
+  // samples at almost its own depth, so the background never bleeds onto it.
+  // The more a pixel is blurred, the wider this band gets: a real lens mixes
+  // sky and sea, or sea and pier, once both are well out of focus, instead of
+  // blurring each one separately with a hard line between them.
+  float tolerance=max(0.008,1.5/max(maxR,1.0))+0.35*abs(d0-focus);
   for(int i=0;i<${N};i++){
     float fi=float(i);
     float r=sqrt((fi+0.5)/${N}.0);
@@ -194,7 +202,7 @@ void main(){
     // Spread sparkle energy (alpha / 4) adds light, tinted a little by the local colour.
     // Only for samples that are themselves out of focus: a sharp sparkle stays a
     // small point, so in-focus faces and edges get no extra light.
-    float defocus=smoothstep(2.0,5.0,cs);
+    float defocus=smoothstep(4.0,10.0,cs);
     col += (hi*6.0+glint)*defocus*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
     float radius=max(cs,0.65);
     vec2 pn=off/radius;
@@ -209,6 +217,7 @@ void main(){
     float norm=mix(polygon,1.0,roundness);
     float w=area*cover*shade/(radius*radius*max(norm,0.4));
     localAcc+=vec4(col,1.0)*w*same;
+    localCov+=area*cover/(radius*radius*max(norm,0.4))*same;
     fgAcc+=vec4(col,1.0)*w*front*smoothstep(0.5,1.5,cs);
     // Approximate unavailable background behind a defocused near edge.
     float fillR=max(c0,radius);
@@ -217,9 +226,12 @@ void main(){
   }
   vec3 local=localAcc.rgb/max(localAcc.a,0.00001);
   float localMix=smoothstep(0.5,2.0,c0);
-  // Only uncover background where the foreground aperture coverage is partial.
-  if(d0>focus && backAcc.a>0.00001){
-    float uncovered=clamp(1.0-localAcc.a,0.0,1.0)*localMix;
+  // Where this surface only partly covers the pixel (the soft edge of a blurred
+  // object), let what lies behind it show through. Applies on both sides of
+  // focus, so blurred background objects (a gull, a pier) get soft outlines
+  // instead of looking cut out. Sharp pixels are untouched (localMix is 0).
+  if(backAcc.a>0.00001){
+    float uncovered=clamp(1.0-localCov,0.0,1.0)*localMix;
     local=mix(local,backAcc.rgb/backAcc.a,uncovered);
   }
   float fgMix=clamp(fgAcc.a,0.0,1.0);

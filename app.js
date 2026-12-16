@@ -1,7 +1,7 @@
 // Depth Camera: capture or import a photo, read its embedded depth map if it
 // has one, otherwise estimate depth with an on-device AI model.
 import { depthHEIC } from './heic.js';
-import { depthJPEG } from './jpeg.js';
+import { depthJPEG, jpegExtras } from './jpeg.js';
 import { Bokeh, aperture, CHARACTERS } from './bokeh.js';
 
 const $ = id => document.getElementById(id);
@@ -223,12 +223,12 @@ $('file').onchange = async e => {
 
     // Look for embedded depth: HEIC auxiliary item first, then JPEG MPF.
     const buf = await f.arrayBuffer();
-    let item = null;
+    const kind = fileKind(buf);
+    let item = null, parseError = '';
     try {
-      const head = new TextDecoder('latin1').decode(new Uint8Array(buf, 4, 8));
-      if (head.startsWith('ftyphei') || head.startsWith('ftypmif')) item = depthHEIC(buf);
-      else item = depthJPEG(buf);
-    } catch (err) { console.warn('depth parse', err); }
+      if (kind === 'HEIC') item = depthHEIC(buf);
+      else if (kind === 'JPEG') item = depthJPEG(buf);
+    } catch (err) { console.warn('depth parse', err); parseError = err.message; }
 
     if (item) {
       try {
@@ -241,17 +241,41 @@ $('file').onchange = async e => {
         return;
       } catch (err) {
         console.warn('embedded depth', err);
-        toast('Depth map found but Safari could not read it. Open Bokeh or Depth to use AI depth.', 5000);
+        toast(`Depth map found in this ${kind} but Safari could not read it (${err.message}). Open Bokeh or Depth to use AI depth.`, 8000);
         return;
       }
     }
-    toast('No embedded depth. Open Bokeh or Depth to estimate it with AI.', 5000);
+    toast(`No embedded depth • ${describeFile(kind, buf, parseError)}. Open Bokeh or Depth to estimate it with AI.`, 8000);
   } catch (err) {
     toast('Cannot open this image: ' + err.message);
   } finally {
     busy = false; refreshUI();
   }
 };
+
+// What kind of file the picker handed us. iOS may convert a HEIC to JPEG on
+// the way in (picking from the Photo Library does), which drops the depth map.
+function fileKind(buf) {
+  const b = new Uint8Array(buf, 0, Math.min(12, buf.byteLength));
+  if (b[0] === 0xFF && b[1] === 0xD8) return 'JPEG';
+  if (b[0] === 0x89 && b[1] === 0x50) return 'PNG';
+  const brand = String.fromCharCode(...b.subarray(4, 12));
+  if (brand.startsWith('ftyphei') || brand.startsWith('ftypmif') || brand.startsWith('ftyphev')) return 'HEIC';
+  return 'unknown type';
+}
+
+// Short description for the "no depth" message, e.g.
+// "JPEG, 2.1 MB, extras: HDR gain map" or "HEIC, 1.1 MB".
+function describeFile(kind, buf, parseError) {
+  let d = `${kind}, ${(buf.byteLength / 1048576).toFixed(1)} MB`;
+  if (kind === 'JPEG') {
+    const extras = jpegExtras(buf).map(x => x.kind);
+    d += extras.length ? `, extras: ${extras.join(', ')}` : ', no extra images';
+    if (!extras.includes('depth')) d += ' (iOS may have converted it; pick the original with Choose File)';
+  }
+  if (parseError) d += `, read error: ${parseError}`;
+  return d;
+}
 
 // Safety check on what the browser decoded as the depth map. Safari has been
 // seen returning the photo itself instead, which turns brightness into fake
