@@ -163,6 +163,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .sheet h3 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
   color: var(--dim); margin: 16px 0 0; }
 label.tool { cursor: pointer; }
+.pill.small { display: block; margin: 10px auto 0; padding: 8px 16px; font-size: 13px; }
 
 /* Clean preview: keep a single restore control available. */
 #toggleUI { position: fixed; top: calc(var(--safe-t) + 10px); right: 64px; z-index: 15; }

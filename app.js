@@ -197,6 +197,16 @@ function mirrorDepth() {
   for(let y=0;y<dh;y++) for(let x=0;x<dw;x++) out[y*dw+x]=depth[y*dw+dw-1-x];
   depth=out; depthImg=null; bokehDirty=true; render();
 }
+// Swap near and far in the depth data itself (used by Bokeh too, unlike the
+// display-only Invert switch). For maps stored as distance instead of disparity.
+function flipDepth() {
+  if (!depth) return;
+  for (let i = 0; i < depth.length; i++) depth[i] = 1 - depth[i];
+  setFocus(1 - focus);
+  depthImg = null; bokehDirty = true; render();
+  toast('Near and far swapped');
+}
+$('flipDepth').onclick = flipDepth;
 $('rotateLeft').onclick=()=>rotateDepth(-1);
 $('rotateRight').onclick=()=>rotateDepth(1);
 $('mirrorDepth').onclick=mirrorDepth;
@@ -222,13 +232,16 @@ $('file').onchange = async e => {
 
     if (item) {
       try {
-        depthFromImage(await decode(item.blob));
+        const dimg = await decode(item.blob);
+        if (!looksLikeDepth(dimg, item)) throw Error('decoded image is not the depth map');
+        depthFromImage(dimg);
         source = 'embedded';
         afterDepth();
         toast(`Embedded depth found • ${dw}×${dh}`);
         return;
       } catch (err) {
-        toast('Depth map found but Safari could not decode it. Open Bokeh or Depth to use AI depth.', 5000);
+        console.warn('embedded depth', err);
+        toast('Depth map found but Safari could not read it. Open Bokeh or Depth to use AI depth.', 5000);
         return;
       }
     }
@@ -239,6 +252,18 @@ $('file').onchange = async e => {
     busy = false; refreshUI();
   }
 };
+
+// Safety check on what the browser decoded as the depth map. Safari has been
+// seen returning the photo itself instead, which turns brightness into fake
+// depth. A HEIC tells us the depth size (allow a few pixels of crop and a 90°
+// turn); for a JPEG, a "depth map" as large as the photo is not one.
+function looksLikeDepth(im, item) {
+  const w = im.naturalWidth, h = im.naturalHeight;
+  const near = (a, b) => Math.abs(a - b) <= Math.max(4, b * 0.02);
+  if (item.width && item.height)
+    return (near(w, item.width) && near(h, item.height)) || (near(w, item.height) && near(h, item.width));
+  return !(w === photo.width && h === photo.height);
+}
 
 // ---------- AI estimation (Depth Anything V2 small, runs locally) ----------
 async function loadModel() {

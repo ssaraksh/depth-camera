@@ -50,7 +50,7 @@ export const CHARACTERS = {
   swirly: { ...BASE, rim: 0.35, rimF: 0.35, swirl: 0.55 },    // cat-eye discs swirling around the centre
   // Old manual-focus lens wide open: thin bright rings behind focus, soft blur
   // in front, mild cat-eye toward the corners, glowing sparkles and some haze.
-  vintage: { rim: 0.9, rimF: -0.6, ring: 4, swirl: 0.3, glint: 60, haze: 0.22 },
+  vintage: { rim: 0.9, rimF: -0.6, ring: 4, swirl: 0.3, glint: 60, haze: 0.15 },
 };
 
 // ---------- Shaders ----------
@@ -104,7 +104,10 @@ void main(){
 }`;
 
 // Once per photo at blur resolution: copy the colour and mark small isolated
-// highlights in alpha (bright, and clearly brighter than a ring around them).
+// highlights in alpha: bright, and clearly brighter than EVERY point on a ring
+// around them. Comparing with the brightest ring point (not the average) means
+// the bright side of an edge (glasses rims, glossy fabric, a sunlit hat edge)
+// is not taken for a sparkle; only points surrounded by darker pixels are.
 // Large bright areas such as snow or sky are not marked, so they do not glow.
 const SPEC_FS = COMMON + `
 uniform sampler2D img;
@@ -114,12 +117,11 @@ void main(){
   vec2 t = fb(uv);
   vec3 c = texture2D(img, t).rgb;
   float l = dot(c, vec3(0.299, 0.587, 0.114)), ring = 0.0;
-  for (int i = 0; i < 8; i++) {
-    float a = float(i) * 0.785398;
-    ring += L(t + vec2(cos(a), sin(a)) * 3.0 / res);
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 0.5235988;
+    ring = max(ring, L(t + vec2(cos(a), sin(a)) * 3.0 / res));
   }
-  ring /= 8.0;
-  float spec = smoothstep(0.7, 0.95, l) * smoothstep(0.06, 0.2, l - ring);
+  float spec = smoothstep(0.7, 0.95, l) * smoothstep(0.05, 0.15, l - ring);
   gl_FragColor = vec4(c, spec);
 }`;
 
@@ -190,7 +192,10 @@ void main(){
     float p=max(col.r,max(col.g,col.b));
     col *= 1.0+hi*0.15*smoothstep(0.96,1.0,p);
     // Spread sparkle energy (alpha / 4) adds light, tinted a little by the local colour.
-    col += (hi*6.0+glint)*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
+    // Only for samples that are themselves out of focus: a sharp sparkle stays a
+    // small point, so in-focus faces and edges get no extra light.
+    float defocus=smoothstep(2.0,5.0,cs);
+    col += (hi*6.0+glint)*defocus*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
     float radius=max(cs,0.65);
     vec2 pn=off/radius;
     float edge=edgeR(pn);
@@ -250,7 +255,10 @@ void main(){
       g += pow(texture2D(small, t + vec2(cos(a), sin(a) * px.x / px.y) * r).rgb, vec3(2.2));
     }
     g /= 12.0;
-    lc = lc * (1.0 - 0.35 * haze) + g * haze * (0.35 + 0.8 * dot(g, vec3(0.33)));
+    // Glow comes from the bright parts of the surroundings only, so a face next
+    // to a bright sky gets a soft halo instead of being washed over.
+    float gl = dot(g, vec3(0.299, 0.587, 0.114));
+    lc = lc * (1.0 - 0.15 * haze) + g * haze * 1.2 * smoothstep(0.35, 0.9, gl);
   }
   vec3 col = pow(clamp(lc,0.0,1.0),vec3(1.0/2.2));
   if (fade > 0.5) {
