@@ -14,7 +14,11 @@ let stream = null, facing = 'environment';
 let hasPhoto = false, busy = false;
 let depth = null, dw = 0, dh = 0;                    // normalized 0..1, 1 = near
 let source = '';                                     // 'embedded' | 'ai'
-let mode = 'depth', cmap = 'turbo';
+// Three modes in the UI (section): photo, bokeh, depth. The Depth mode has
+// three views (depthView). `mode` is what the renderer draws:
+// 'rgb' | 'bokeh' | 'depth' | 'blend' | 'cloud'.
+let section = 'photo', depthView = 'depth', mode = 'rgb', cmap = 'turbo';
+let grade = 'none';                                  // colour grade: 'none' | 'warm'
 let depthImg = null;                                 // cached colourised depth canvas
 let model = null;
 let photoData = null;                                // cached RGBA of the photo, for the 3D view
@@ -46,15 +50,20 @@ function refreshUI() {
   $('captureRow').hidden = result;
   $('resultRow').hidden = !result;
   $('close').hidden = !result;
-  $('modes').hidden = !result || !depth;
-  $('bokehBar').hidden = !result || !depth || mode !== 'bokeh';
+  $('modes').hidden = !result;
+  $('photoBar').hidden = !result || section !== 'photo';
+  $('bokehBar').hidden = !result || !depth || section !== 'bokeh';
+  $('depthBar').hidden = !result || !depth || section !== 'depth';
+  $('needDepth').hidden = !result || !!depth || section === 'photo';
+  $('peak').hidden = !result || !depth || section !== 'bokeh';
+  document.querySelectorAll('[data-section]').forEach(b => b.classList.toggle('on', b.dataset.section === section));
   $('close').disabled = busy;
   $('file').disabled = busy;
   $('shutter').disabled = busy || !stream;
   $('flip').disabled = busy || !stream;
   $('estimate').disabled = busy;
   $('estimate').classList.toggle('busy', busy);
-  $('adjustBtn').disabled = !depth;
+  $('rerun').disabled = busy;
   document.querySelectorAll('[data-needs-depth]').forEach(el => el.disabled = !depth);
   $('empty').hidden = !!stream || result;
   setBadge();
@@ -70,22 +79,15 @@ function closeSheets() {
   $('scrim').hidden = true;
 }
 $('scrim').onclick = closeSheets;
-$('adjustBtn').onclick = () => {
-  // Open on the tab that matters for what is on screen.
-  showAdjustTab(['blend', 'cloud', 'bokeh'].includes(mode) ? 'fx' : 'map');
-  openSheet('adjust');
-};
-function showAdjustTab(tab) {
-  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
-  document.querySelectorAll('[data-tabpane]').forEach(p => p.hidden = p.dataset.tabpane !== tab);
-}
-document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => showAdjustTab(b.dataset.tab));
-
-// Bokeh tabs: each tab opens its panel; tapping the open tab folds it away.
-document.querySelectorAll('#bokehTabs [data-pane]').forEach(b => b.onclick = () => {
-  const open = !b.classList.contains('on');
-  document.querySelectorAll('#bokehTabs [data-pane]').forEach(x => x.classList.toggle('on', open && x === b));
-  document.querySelectorAll('#bokehPanel .pane').forEach(p => p.hidden = !open || p.dataset.pane !== b.dataset.pane);
+// Toolbars: each tab opens its panel; tapping the open tab folds it away.
+// Works the same in every mode's toolbar.
+document.querySelectorAll('.toolbar').forEach(bar => {
+  const tabs = bar.querySelectorAll('.tabs [data-pane]'), panes = bar.querySelectorAll('.panel .pane');
+  tabs.forEach(b => b.onclick = () => {
+    const open = !b.classList.contains('on');
+    tabs.forEach(x => x.classList.toggle('on', open && x === b));
+    panes.forEach(p => p.hidden = !open || p.dataset.pane !== b.dataset.pane);
+  });
 });
 $('exportBtn').onclick = () => openSheet('export');
 $('infoBtn').onclick = () => openSheet('info');
@@ -126,7 +128,7 @@ $('flip').onclick = () => { facing = facing === 'environment' ? 'user' : 'enviro
 $('close').onclick = () => {
   if (busy) return;
   closeSheets();
-  hasPhoto = false; depth = null; depthImg = null; source = ''; mode = 'rgb';
+  hasPhoto = false; depth = null; depthImg = null; source = ''; section = 'photo'; mode = 'rgb';
   resetZoom(); view.hidden = true;
   refreshUI();
   startCamera();
@@ -145,8 +147,7 @@ function loadPhoto(src, w, h) {
   hasPhoto = true; depth = null; depthImg = null; bokehDirty = true;
   stopCamera();
   view.hidden = false;
-  setMode('rgb');
-  refreshUI();
+  setSection('photo');
 }
 
 $('shutter').onclick = async () => {
@@ -223,15 +224,15 @@ $('file').onchange = async e => {
       try {
         depthFromImage(await decode(item.blob));
         source = 'embedded';
-        setMode('depth');
+        afterDepth();
         toast(`Embedded depth found • ${dw}×${dh}`);
         return;
       } catch (err) {
-        toast('Depth map found but Safari could not decode it. Tap AI depth.');
+        toast('Depth map found but Safari could not decode it. Open Bokeh or Depth to use AI depth.', 5000);
         return;
       }
     }
-    toast('No embedded depth. Tap AI depth to estimate it.', 5000);
+    toast('No embedded depth. Open Bokeh or Depth to estimate it with AI.', 5000);
   } catch (err) {
     toast('Cannot open this image: ' + err.message);
   } finally {
@@ -290,7 +291,7 @@ async function estimate() {
     dh = t.dims.at(-2); dw = t.dims.at(-1);
     setDepth(Float32Array.from(t.data));
     source = 'ai';
-    setMode('depth');
+    afterDepth();
     toast(`AI depth ready • ${dw}×${dh}`);
   } catch (e) {
     toast('Depth estimation failed: ' + e.message, 6000);
@@ -299,6 +300,11 @@ async function estimate() {
   }
 }
 $('estimate').onclick = estimate;
+$('rerun').onclick = estimate;
+
+// New depth map: stay in Bokeh or Depth if one of those is open, otherwise
+// show the map so its alignment can be checked first.
+function afterDepth() { setSection(section === 'photo' ? 'depth' : section); }
 
 // Normalize any raw map to 0..1 (both AI output and Apple disparity: larger = nearer).
 function setDepth(raw) {
@@ -346,13 +352,29 @@ function buildDepthImage() {
 }
 
 // ---------- Rendering ----------
-function setMode(m) {
-  mode = m;
-  $('bokehBar').hidden = !(depth && m === 'bokeh');
-  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
+function setSection(s) {
+  section = s;
+  mode = s === 'photo' ? 'rgb' : s === 'bokeh' ? 'bokeh' : depthView;
+  refreshUI();
   render();
 }
-document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+document.querySelectorAll('[data-section]').forEach(b => b.onclick = () => setSection(b.dataset.section));
+
+// Depth mode views. Strength means opacity in Mix, relief in 3D, nothing for the plain map.
+function setDepthView(v, go = true) {
+  depthView = v;
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $('viewOut').textContent = { depth: 'Map', blend: 'Mix', cloud: '3D' }[v];
+  $('strengthTab').hidden = v === 'depth';
+  document.querySelectorAll('[data-for]').forEach(l => l.hidden = l.dataset.for !== v);
+  if (v === 'depth' && $('strengthTab').classList.contains('on')) $('strengthTab').click();   // fold it
+  updateStrength();
+  if (go) setSection('depth');
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setDepthView(b.dataset.view));
+function updateStrength() {
+  $('strengthOut').textContent = depthView === 'cloud' ? num('relief').toFixed(1) : Math.round(num('opacity') * 100) + '%';
+}
 
 // Preview: the on-screen canvas at screen resolution (fast).
 function render() {
@@ -370,11 +392,32 @@ function draw(cv, c, peak = false) {
   if (mode === 'bokeh' && depth) return drawBokeh(cv, c, peak);
   c.imageSmoothingQuality = 'high';
   c.drawImage(photo, 0, 0, cv.width, cv.height);
+  if (mode === 'rgb' && grade === 'warm') warmFade(cv, c);
   if (!depth || mode === 'rgb') return;
   depthImg ||= buildDepthImage();
   c.globalAlpha = mode === 'blend' ? num('opacity') : 1;
   c.drawImage(depthImg, 0, 0, cv.width, cv.height);
   c.globalAlpha = 1;
+}
+
+// Warm, faded colour grade on a 2D canvas. Same maths as the fade in the bokeh
+// composite shader (bokeh.js), so Photo and Bokeh modes look alike.
+// Worked in bands of 512 rows so a 12 MP export never holds a second full copy.
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+function warmFade(cv, c) {
+  const W = cv.width;
+  for (let y0 = 0; y0 < cv.height; y0 += 512) {
+    const h = Math.min(512, cv.height - y0), im = c.getImageData(0, y0, W, h), d = im.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b, t = smooth(0.45, 0.95, l);
+      // Less saturation, lifted warm blacks, warmth easing off toward white.
+      d[i]     = 255 * (0.07  + (l + (r - l) * 0.78) * (0.95 + (0.93 - 0.95) * t));
+      d[i + 1] = 255 * (0.055 + (l + (g - l) * 0.78) * (0.89 + (0.92 - 0.89) * t));
+      d[i + 2] = 255 * (0.035 + (l + (b - l) * 0.78) * (0.76 + (0.89 - 0.76) * t));
+    }
+    c.putImageData(im, 0, y0);
+  }
 }
 
 // Lens blur from depth. Falls back to the plain photo if WebGL is missing.
@@ -383,7 +426,7 @@ function draw(cv, c, peak = false) {
 function drawBokeh(cv, c, peak) {
   try {
     bokeh ||= new Bokeh();
-    bokeh.fade = $('fade').checked;
+    bokeh.fade = grade === 'warm';
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
     bokeh.prepare(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
     const W = cv.width, H = cv.height, BAND = cv === view ? H : 512;
@@ -536,7 +579,6 @@ $('toggleUI').onclick = () => {
   $('toggleUI').title = hidden ? 'Show controls' : 'Hide controls';
 };
 
-// Adjust sheet controls.
 $('aperture').oninput = () => updateIris();
 // Blade controls: update the labels, the little aperture preview, and the render.
 // Like a real lens: wide open the blades are pulled back and the opening is a
@@ -553,7 +595,6 @@ function updateIris() {
   const n = num('blades'), round = irisRoundness(), test = aperture(n, round);
   $('bladesOut').textContent = n;
   $('roundOut').textContent = Math.round(num('roundness') * 100) + '%';
-  $('irisOut').textContent = n + ' blades';
   // Slider 0..1 maps to f/16..f/1.4 on a log scale, like aperture stops.
   const f = 16 * (1.4 / 16) ** num('aperture');
   $('fOut').textContent = 'f/' + (f < 10 ? f.toFixed(1).replace('.0', '') : Math.round(f));
@@ -569,34 +610,44 @@ function updateIris() {
 }
 document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
   lensChar = b.dataset.char;
-  $('lookOut').textContent = b.textContent + ($('fade').checked ? ' • warm' : '');
+  $('lensOut').textContent = b.textContent;
   document.querySelectorAll('[data-char]').forEach(x => x.classList.toggle('on', x === b));
   scheduleRender();
 });
-$('fade').onchange = () => {
-  $('lookOut').textContent = document.querySelector('[data-char].on').textContent + ($('fade').checked ? ' • warm' : '');
+// Colour grade: one setting, shown in both the Photo and the Bokeh toolbar.
+document.querySelectorAll('[data-grade]').forEach(b => b.onclick = () => {
+  grade = b.dataset.grade;
+  document.querySelectorAll('[data-grade]').forEach(x => x.classList.toggle('on', x.dataset.grade === grade));
+  document.querySelectorAll('.gradeOut').forEach(o => o.textContent = grade === 'warm' ? 'Warm' : 'Original');
   scheduleRender();
-};
+});
 $('peak').onclick = () => {
   peaking = !peaking;
   $('peak').setAttribute('aria-pressed', peaking);
-  $('peak').querySelector('b').textContent = peaking ? 'On' : 'Off';
   scheduleRender();
 };
 $('blades').oninput = updateIris;
 $('roundness').oninput = updateIris;
 updateIris();
 
+const fmt = {
+  contrast: v => v.toFixed(2),
+  opacity: v => Math.round(v * 100) + '%',
+  relief: v => v.toFixed(2),
+  glow: v => v ? v.toFixed(1) : 'Off',
+};
 for (const id of ['contrast', 'opacity', 'relief', 'glow']) {
   $(id).oninput = () => {
-    $(id + 'Out').textContent = num(id).toFixed(2);
+    $(id + 'Out').textContent = fmt[id](num(id));
     if (id === 'contrast') depthImg = null;
+    updateStrength();
     scheduleRender();
   };
 }
 $('invert').onchange = () => { depthImg = null; render(); };
 document.querySelectorAll('[data-cmap]').forEach(b => b.onclick = () => {
   cmap = b.dataset.cmap; depthImg = null;
+  $('cmapOut').textContent = b.textContent;
   document.querySelectorAll('[data-cmap]').forEach(x => x.classList.toggle('on', x === b));
   render();
 });
@@ -713,4 +764,5 @@ function exr() {
 
 // ---------- Boot ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+setDepthView('depth', false);
 refreshUI();

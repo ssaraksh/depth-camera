@@ -112,8 +112,8 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .sheet { z-index: 30; }
 #toast { z-index: 40; }
 
-/* ---------- Bokeh bar ---------- */
-#bokehBar { max-width: 420px; margin: 0 auto 14px; }
+/* ---------- Mode toolbars ---------- */
+.toolbar, #needDepth { max-width: 420px; margin: 0 auto 14px; }
 .lensRow { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; }
 #irisPreview { width: 52px; height: 52px; flex: none; border-radius: 50%; background: var(--glass); }
 #irisPath { fill: var(--accent); stroke: none; }
@@ -130,28 +130,43 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
   border-radius: 8px; pointer-events: none; z-index: 5; opacity: 0; transition: opacity .6s; }
 #focusRing.show { opacity: 1; transition: none; }
 #toast.action { pointer-events: auto; cursor: pointer; background: var(--accent); color: #000; font-weight: 600; }
-/* Bokeh tabs: one control panel open at a time */
-#bokehPanel { min-height: 0; }
-#bokehPanel .pane { padding: 4px 0 10px; animation: up .18s ease-out; }
-#bokehPanel .hint { margin-top: 0; }
-.lensRow.pane { display: flex; }
-.tabs { display: flex; justify-content: space-between; gap: 4px; }
-.tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px;
+/* Toolbar panels: one open at a time, above the row of tabs.
+   A dark backing keeps labels readable over bright photos. */
+.panel .pane { padding: 10px 12px; margin-bottom: 8px; border-radius: 16px;
+  background: rgba(0, 0, 0, .55); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  animation: up .18s ease-out; }
+.panel .pane .seg { margin-top: 0; }
+.panel .pane .seg + .hint, .panel .pane .slide + .hint { margin-top: 6px; }
+.panel .pane .mini + .mini { margin-top: 6px; }
+.tabs { display: flex; justify-content: center; gap: 4px; }
+.tabs button { flex: 1; max-width: 96px; display: flex; flex-direction: column; align-items: center; gap: 1px;
   padding: 6px 0; border-radius: 12px; font-size: 11px; color: var(--dim); }
 .tabs button b { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tabs button.on { background: rgba(255, 214, 10, .12); }
 .tabs button.on b { color: var(--accent); }
-#peak[aria-pressed=true] b { color: #ff6b5e; }
-.sheetTabs { margin: 0 0 18px; }
-.fadeSwitch { margin-top: 10px; font-size: 13px; }
-.fadeSwitch span { transform: scale(.8); transform-origin: left center; margin-right: -8px; }
-.hint.left { text-align: left; margin-top: 6px; }
 .lensChar { margin: 0; }
 .lensChar button { font-size: 12px; padding: 6px 0; }
+.switch.small { margin-top: 10px; font-size: 13px; }
+
+/* No depth yet */
+#needDepth { text-align: center; }
+#needDepth .hint { margin-bottom: 10px; }
+#needDepth .pill { display: inline-flex; align-items: center; gap: 8px; }
+#needDepth .pill svg { width: 18px; height: 18px; }
+#estimate.busy svg { animation: spin 1.2s linear infinite; }
+
+/* Peaking toggle sits on the image, next to the close button */
+#peak { position: fixed; top: calc(var(--safe-t) + 10px); left: 64px; z-index: 15; }
+#peak[aria-pressed=true] { background: rgba(255, 59, 48, .85); }
+
+/* Save sheet groups */
+.sheet h3 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--dim); margin: 16px 0 0; }
+label.tool { cursor: pointer; }
 
 /* Clean preview: keep a single restore control available. */
 #toggleUI { position: fixed; top: calc(var(--safe-t) + 10px); right: 64px; z-index: 15; }
-.clean-view #top, .clean-view #dock, .clean-view #focusRing { visibility: hidden; }
+.clean-view #top, .clean-view #dock, .clean-view #focusRing, .clean-view #peak { visibility: hidden; }
 .clean-view #toggleUI { right: 16px; opacity: .65; }
 
 /* Explicit viewport-sized media boxes: avoid intrinsic canvas/video dimensions
