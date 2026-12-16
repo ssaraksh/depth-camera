@@ -75,17 +75,8 @@
           <div class="slide"><span>Far</span><input id="focusDepth" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Focus distance"><span>Near</span></div>
           <p class="hint">Or tap the photo to focus there</p>
         </div>
-        <!-- Lens: the diaphragm (blades, roundness) and how light fills each disc -->
+        <!-- Lens: how light fills each blurred disc -->
         <div class="pane" data-pane="lens" hidden>
-          <div class="lensRow">
-            <svg id="irisPreview" viewBox="-1.1 -1.1 2.2 2.2"><path id="irisPath"/></svg>
-            <div class="lensSliders">
-              <label class="mini">Blades <output id="bladesOut">7</output>
-                <input id="blades" type="range" min="3" max="16" step="1" value="7"></label>
-              <label class="mini">Roundness <output id="roundOut">40%</output>
-                <input id="roundness" type="range" min="0" max="1" step="0.05" value="0.4"></label>
-            </div>
-          </div>
           <div class="seg lensChar">
             <button data-char="modern" class="on">Modern</button>
             <button data-char="creamy">Creamy</button>

@@ -2,7 +2,7 @@
 // has one, otherwise estimate depth with an on-device AI model.
 import { depthHEIC } from './heic.js';
 import { depthJPEG, jpegExtras } from './jpeg.js';
-import { Bokeh, aperture, CHARACTERS } from './bokeh.js';
+import { Bokeh, CHARACTERS } from './bokeh.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video'), view = $('view'), ctx = view.getContext('2d');
@@ -477,7 +477,7 @@ function drawBokeh(cv, c, peak) {
     bokeh ||= new Bokeh();
     bokeh.fade = grade === 'warm';
     if (bokehDirty) { bokeh.setImage(photo, depth, dw, dh); bokehDirty = false; }
-    bokeh.prepare(num('aperture'), focus, num('blades'), irisRoundness(), num('glow'), CHARACTERS[lensChar]);
+    bokeh.prepare(num('aperture'), focus, BLADES, irisRoundness(), num('glow'), CHARACTERS[lensChar]);
     const W = cv.width, H = cv.height, BAND = cv === view ? H : 512;
     for (let y = 0; y < H; y += BAND) {
       const h = Math.min(BAND, H - y);
@@ -628,35 +628,23 @@ $('toggleUI').onclick = () => {
   $('toggleUI').title = hidden ? 'Show controls' : 'Hide controls';
 };
 
-$('aperture').oninput = () => updateIris();
-// Blade controls: update the labels, the little aperture preview, and the render.
-// Like a real lens: wide open the blades are pulled back and the opening is a
-// circle; stopping down brings the blade edges in, so the polygon appears.
-// The Roundness slider sets how curved the blades themselves are.
-// Rounded to 0.02 so the shader kernel is only rebuilt when the shape visibly changes.
+// Aperture: label it in f-stops and redraw.
+// The diaphragm itself is fixed (the blade sliders made little visible
+// difference): 9 blades, circular wide open, turning slightly polygonal as the
+// lens is stopped down, like a real lens. Rounded to 0.02 so the shader
+// kernel is only rebuilt when the shape visibly changes.
+const BLADES = 9, BLADE_CURVE = 0.6;
 function irisRoundness() {
-  const blade = num('roundness'), open = num('aperture');
-  const r = blade + (1 - blade) * open ** 3;
+  const r = BLADE_CURVE + (1 - BLADE_CURVE) * num('aperture') ** 3;
   return Math.round(r * 50) / 50;
 }
-
-function updateIris() {
-  const n = num('blades'), round = irisRoundness(), test = aperture(n, round);
-  $('bladesOut').textContent = n;
-  $('roundOut').textContent = Math.round(num('roundness') * 100) + '%';
+function updateAperture() {
   // Slider 0..1 maps to f/16..f/1.4 on a log scale, like aperture stops.
   const f = 16 * (1.4 / 16) ** num('aperture');
   $('fOut').textContent = 'f/' + (f < 10 ? f.toFixed(1).replace('.0', '') : Math.round(f));
-  // Trace the aperture outline by marching outward along 180 rays.
-  let d = '';
-  for (let i = 0; i < 180; i++) {
-    const a = i / 180 * 2 * Math.PI, dx = Math.sin(a), dy = -Math.cos(a);
-    let r = 0; while (r < 1 && test(dx * (r + 0.01), dy * (r + 0.01))) r += 0.01;
-    d += (i ? 'L' : 'M') + (dx * r).toFixed(3) + ' ' + (dy * r).toFixed(3);
-  }
-  $('irisPath').setAttribute('d', d + 'Z');
   scheduleRender();
 }
+$('aperture').oninput = updateAperture;
 document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
   lensChar = b.dataset.char;
   $('lensOut').textContent = b.textContent;
@@ -675,9 +663,7 @@ $('peak').onclick = () => {
   $('peak').setAttribute('aria-pressed', peaking);
   scheduleRender();
 };
-$('blades').oninput = updateIris;
-$('roundness').oninput = updateIris;
-updateIris();
+updateAperture();
 
 const fmt = {
   contrast: v => v.toFixed(2),
