@@ -70,7 +70,23 @@ function closeSheets() {
   $('scrim').hidden = true;
 }
 $('scrim').onclick = closeSheets;
-$('adjustBtn').onclick = () => openSheet('adjust');
+$('adjustBtn').onclick = () => {
+  // Open on the tab that matters for what is on screen.
+  showAdjustTab(['blend', 'cloud', 'bokeh'].includes(mode) ? 'fx' : 'map');
+  openSheet('adjust');
+};
+function showAdjustTab(tab) {
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.querySelectorAll('[data-tabpane]').forEach(p => p.hidden = p.dataset.tabpane !== tab);
+}
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => showAdjustTab(b.dataset.tab));
+
+// Bokeh tabs: each tab opens its panel; tapping the open tab folds it away.
+document.querySelectorAll('#bokehTabs [data-pane]').forEach(b => b.onclick = () => {
+  const open = !b.classList.contains('on');
+  document.querySelectorAll('#bokehTabs [data-pane]').forEach(x => x.classList.toggle('on', open && x === b));
+  document.querySelectorAll('#bokehPanel .pane').forEach(p => p.hidden = !open || p.dataset.pane !== b.dataset.pane);
+});
 $('exportBtn').onclick = () => openSheet('export');
 $('infoBtn').onclick = () => openSheet('info');
 
@@ -536,6 +552,10 @@ function updateIris() {
   const n = num('blades'), round = irisRoundness(), test = aperture(n, round);
   $('bladesOut').textContent = n;
   $('roundOut').textContent = Math.round(num('roundness') * 100) + '%';
+  $('irisOut').textContent = n + ' blades';
+  // Slider 0..1 maps to f/16..f/1.4 on a log scale, like aperture stops.
+  const f = 16 * (1.4 / 16) ** num('aperture');
+  $('fOut').textContent = 'f/' + (f < 10 ? f.toFixed(1).replace('.0', '') : Math.round(f));
   // Trace the aperture outline by marching outward along 180 rays.
   let d = '';
   for (let i = 0; i < 180; i++) {
@@ -548,12 +568,14 @@ function updateIris() {
 }
 document.querySelectorAll('[data-char]').forEach(b => b.onclick = () => {
   lensChar = b.dataset.char;
+  $('lookOut').textContent = b.textContent;
   document.querySelectorAll('[data-char]').forEach(x => x.classList.toggle('on', x === b));
   scheduleRender();
 });
 $('peak').onclick = () => {
   peaking = !peaking;
   $('peak').setAttribute('aria-pressed', peaking);
+  $('peak').querySelector('b').textContent = peaking ? 'On' : 'Off';
   scheduleRender();
 };
 $('blades').oninput = updateIris;

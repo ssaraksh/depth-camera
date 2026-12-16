@@ -44,34 +44,47 @@
   <footer id="dock">
     <!-- Bokeh controls, shown in Bokeh mode. Tap the photo to choose the focus point. -->
     <div id="bokehBar" hidden>
-      <!-- Lens diaphragm: blade count and blade curvature, with a live preview -->
-      <div class="lensRow">
-        <svg id="irisPreview" viewBox="-1.1 -1.1 2.2 2.2"><path id="irisPath"/></svg>
-        <div class="lensSliders">
-          <label class="mini">Blades <output id="bladesOut">7</output>
-            <input id="blades" type="range" min="3" max="16" step="1" value="7"></label>
-          <label class="mini">Roundness <output id="roundOut">40%</output>
-            <input id="roundness" type="range" min="0" max="1" step="0.05" value="0.4"></label>
+      <!-- One control at a time: the tabs below pick which panel is open.
+           Tapping the open tab again folds the panel away. -->
+      <div id="bokehPanel">
+        <div class="pane" data-pane="aperture">
+          <div class="slide">
+            <span>f/16</span>
+            <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Aperture">
+            <span>f/1.4</span>
+          </div>
+        </div>
+        <div class="pane" data-pane="focus" hidden>
+          <div class="slide"><span>Far</span><input id="focusDepth" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Focus distance"><span>Near</span></div>
+          <p class="hint">Or tap the photo to focus there</p>
+        </div>
+        <!-- Lens diaphragm: blade count and blade curvature, with a live preview -->
+        <div class="pane lensRow" data-pane="iris" hidden>
+          <svg id="irisPreview" viewBox="-1.1 -1.1 2.2 2.2"><path id="irisPath"/></svg>
+          <div class="lensSliders">
+            <label class="mini">Blades <output id="bladesOut">7</output>
+              <input id="blades" type="range" min="3" max="16" step="1" value="7"></label>
+            <label class="mini">Roundness <output id="roundOut">40%</output>
+              <input id="roundness" type="range" min="0" max="1" step="0.05" value="0.4"></label>
+          </div>
+        </div>
+        <!-- Lens character: how light is drawn inside each bokeh disc -->
+        <div class="pane" data-pane="look" hidden>
+          <div class="seg lensChar" id="lensChar">
+            <button data-char="modern" class="on">Modern</button>
+            <button data-char="creamy">Creamy</button>
+            <button data-char="bubble">Bubble</button>
+            <button data-char="swirly">Swirly</button>
+          </div>
         </div>
       </div>
-      <!-- Lens character: how light is drawn inside each bokeh disc -->
-      <div class="seg lensChar" id="lensChar">
-        <button data-char="modern" class="on">Modern</button>
-        <button data-char="creamy">Creamy</button>
-        <button data-char="bubble">Bubble</button>
-        <button data-char="swirly">Swirly</button>
-      </div>
-      <div class="slide">
-        <span>f/16</span>
-        <input id="aperture" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Bokeh amount">
-        <span>f/1.4</span>
-      </div>
-      <label class="mini">Focus distance <output id="focusOut">50%</output></label>
-      <div class="slide"><span>Far</span><input id="focusDepth" type="range" min="0" max="1" step="0.001" value="0.5" aria-label="Focus distance"><span>Near</span></div>
-      <div class="hintRow">
-        <p class="hint">Tap the photo to set focus</p>
+      <div id="bokehTabs" class="tabs">
+        <button data-pane="aperture" class="on"><b id="fOut">f/4</b>Aperture</button>
+        <button data-pane="focus"><b id="focusOut">50%</b>Focus</button>
+        <button data-pane="iris"><b id="irisOut">7 blades</b>Iris</button>
+        <button data-pane="look"><b id="lookOut">Modern</b>Look</button>
         <!-- Focus peaking: red outlines on detail that is in focus. Preview only, never saved. -->
-        <button id="peak" class="chip" aria-pressed="false">Peaking</button>
+        <button id="peak" aria-pressed="false"><b>Off</b>Peaking</button>
       </div>
     </div>
 
@@ -110,27 +123,34 @@
 
   <section id="adjust" class="sheet" hidden>
     <div class="grab"></div>
-    <h2>Adjust depth</h2>
-    <div class="field">Depth orientation
-      <div class="seg"><button id="rotateLeft">↶ 90°</button><button id="rotateRight">↷ 90°</button><button id="mirrorDepth">Mirror</button></div>
-      <p class="hint">Rotates the depth map only. Use Mix to check alignment.</p>
+    <div class="seg sheetTabs" id="adjustTabs">
+      <button data-tab="map" class="on">Depth map</button>
+      <button data-tab="fx">Effects</button>
     </div>
-    <label class="field">Contrast <output id="contrastOut">1.00</output>
-      <input id="contrast" type="range" min="0.25" max="3" step="0.05" value="1"></label>
-    <label class="field">Mix opacity <output id="opacityOut">0.60</output>
-      <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.6"></label>
-    <label class="field">3D depth strength <output id="reliefOut">0.80</output>
-      <input id="relief" type="range" min="0.1" max="2" step="0.05" value="0.8"></label>
-    <div class="field">Colour map
-      <div class="seg" id="cmap">
-        <button data-cmap="turbo" class="on">Turbo</button>
-        <button data-cmap="gray">Gray</button>
-        <button data-cmap="magma">Magma</button>
+    <div data-tabpane="map">
+      <div class="field">Orientation
+        <div class="seg"><button id="rotateLeft">↶ 90°</button><button id="rotateRight">↷ 90°</button><button id="mirrorDepth">Mirror</button></div>
+        <p class="hint left">Rotates the depth map only. Use Mix to check alignment.</p>
       </div>
+      <label class="field">Contrast <output id="contrastOut">1.00</output>
+        <input id="contrast" type="range" min="0.25" max="3" step="0.05" value="1"></label>
+      <div class="field">Colour map
+        <div class="seg" id="cmap">
+          <button data-cmap="turbo" class="on">Turbo</button>
+          <button data-cmap="gray">Gray</button>
+          <button data-cmap="magma">Magma</button>
+        </div>
+      </div>
+      <label class="switch"><input id="invert" type="checkbox"><span></span> Invert (near is dark)</label>
     </div>
-    <label class="field">Bokeh highlights <output id="glowOut">0.00</output>
-      <input id="glow" type="range" min="0" max="3" step="0.05" value="0"></label>
-    <label class="switch"><input id="invert" type="checkbox"><span></span> Invert (near is dark)</label>
+    <div data-tabpane="fx" hidden>
+      <label class="field">Mix opacity <output id="opacityOut">0.60</output>
+        <input id="opacity" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+      <label class="field">3D depth strength <output id="reliefOut">0.80</output>
+        <input id="relief" type="range" min="0.1" max="2" step="0.05" value="0.8"></label>
+      <label class="field">Bokeh highlights <output id="glowOut">0.00</output>
+        <input id="glow" type="range" min="0" max="3" step="0.05" value="0"></label>
+    </div>
   </section>
 
   <section id="export" class="sheet" hidden>

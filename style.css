@@ -129,12 +129,22 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 #focusRing { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border: 1.5px solid var(--accent);
   border-radius: 8px; pointer-events: none; z-index: 5; opacity: 0; transition: opacity .6s; }
 #focusRing.show { opacity: 1; transition: none; }
-.hintRow { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
-.hintRow .hint { margin: 0; }
-.chip { font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px; background: #2c2c2e; color: var(--dim); }
-.chip[aria-pressed=true] { background: rgba(255, 59, 48, .2); color: #ff6b5e; }
 #toast.action { pointer-events: auto; cursor: pointer; background: var(--accent); color: #000; font-weight: 600; }
-.lensChar { margin: 0 0 8px; }
+/* Bokeh tabs: one control panel open at a time */
+#bokehPanel { min-height: 0; }
+#bokehPanel .pane { padding: 4px 0 10px; animation: up .18s ease-out; }
+#bokehPanel .hint { margin-top: 0; }
+.lensRow.pane { display: flex; }
+.tabs { display: flex; justify-content: space-between; gap: 4px; }
+.tabs button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px;
+  padding: 6px 0; border-radius: 12px; font-size: 11px; color: var(--dim); }
+.tabs button b { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tabs button.on { background: rgba(255, 214, 10, .12); }
+.tabs button.on b { color: var(--accent); }
+#peak[aria-pressed=true] b { color: #ff6b5e; }
+.sheetTabs { margin: 0 0 18px; }
+.hint.left { text-align: left; margin-top: 6px; }
+.lensChar { margin: 0; }
 .lensChar button { font-size: 12px; padding: 6px 0; }
 
 /* Clean preview: keep a single restore control available. */
