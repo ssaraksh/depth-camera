@@ -25,6 +25,8 @@
 //   glint     : gain (x) for small isolated highlights (sparkles, dew),
 //               so they bloom into full discs the way real specular points do
 //   haze      : veiling glow over the whole frame, like an old uncoated lens
+//   squeeze   : anamorphic oval bokeh; discs are this many times taller than wide
+//   streak    : anamorphic flare; bright points throw thin blue horizontal lines
 
 const N = 160;                // samples per pixel in the blur pass
 const BLUR_RES = 960;         // long side of the blur buffer in pixels
@@ -42,7 +44,7 @@ export function aperture(blades, roundness) {
   };
 }
 
-const BASE = { swirl: 0, ring: 2, glint: 0, haze: 0 };
+const BASE = { swirl: 0, ring: 2, glint: 0, haze: 0, squeeze: 1, streak: 0 };
 export const CHARACTERS = {
   modern: { ...BASE, rim: 0.15, rimF: 0.15 },                 // clean, evenly lit discs
   creamy: { ...BASE, rim: -0.85, rimF: -0.85 },               // soft-edged, smooth backgrounds
@@ -50,7 +52,10 @@ export const CHARACTERS = {
   swirly: { ...BASE, rim: 0.35, rimF: 0.35, swirl: 0.55 },    // cat-eye discs swirling around the centre
   // Old manual-focus lens wide open: thin bright rings behind focus, soft blur
   // in front, mild cat-eye toward the corners, glowing sparkles and some haze.
-  vintage: { rim: 0.9, rimF: -0.6, ring: 4, swirl: 0.3, glint: 60, haze: 0.15 },
+  vintage: { ...BASE, rim: 0.9, rimF: -0.6, ring: 4, swirl: 0.3, glint: 60, haze: 0.15 },
+  // Cinema anamorphic lens: oval discs about 1.8x taller than wide, bright
+  // points bloom and throw blue horizontal streaks, slight veiling glow.
+  anamorphic: { ...BASE, rim: 0.3, rimF: 0.1, ring: 3, glint: 30, haze: 0.06, squeeze: 1.8, streak: 1 },
 };
 
 // ---------- Shaders ----------
@@ -141,10 +146,32 @@ void main(){
   gl_FragColor = vec4(texture2D(img, t).rgb, min(1.0, acc * 4.0));
 }`;
 
+// Anamorphic streaks, built in two passes at blur resolution: a short
+// horizontal smear (step 1 px) and then a long one (step 24 px) of the first
+// result. Together they give a continuous line, fading over ~100 px, from each
+// small bright point, without the dashes a single sparse pass leaves.
+// The first pass takes only sparkles that are out of focus (blur of 4+ px),
+// so shiny in-focus details such as a buckle never draw lines across the subject.
+const STREAK_FS = COMMON + `
+uniform sampler2D src, dep;
+uniform vec2 res;
+uniform float stepPx, fall, gain, fromAlpha, focus, maxR;
+void main(){
+  vec2 t = fb(uv);
+  float acc = 0.0;
+  for (int i = -31; i <= 31; i++) {
+    vec2 q = t + vec2(float(i) * stepPx / res.x, 0.0);
+    vec4 v = texture2D(src, q);
+    float x = fromAlpha > 0.5 ? v.a * smoothstep(4.0, 10.0, abs(texture2D(dep, q).r - focus) * maxR) : v.r;
+    acc += x * exp(-abs(float(i)) / fall);
+  }
+  gl_FragColor = vec4(min(1.0, acc * gain), 0.0, 0.0, 1.0);
+}`;
+
 const BLUR_FS = COMMON + `
 uniform sampler2D img, dep, tiles;
 uniform vec2 res;
-uniform float maxR, focus, hi, blades, roundness, rim, rimF, ring, swirl, glint;
+uniform float maxR, focus, hi, blades, roundness, rim, rimF, ring, swirl, glint, squeeze;
 
 // Distance from centre to the aperture edge in direction pn (unit disc = 1).
 float edgeR(vec2 pn){
@@ -206,8 +233,10 @@ void main(){
     col += (hi*6.0+glint)*defocus*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
     float radius=max(cs,0.65);
     vec2 pn=off/radius;
-    float edge=edgeR(pn);
-    float rr=length(pn);
+    // Anamorphic: the aperture is an upright oval, narrower by "squeeze".
+    vec2 pe=vec2(pn.x*squeeze,pn.y);
+    float edge=edgeR(pe);
+    float rr=length(pe);
     float cover=clamp((edge-rr)*radius+0.5,0.0,1.0);
     cover*=clamp((1.0-length(pn+(q-0.5)*2.0*swirl))*radius+0.5,0.0,1.0);
     float rs=ds<focus?rim:rimF;            // behind focus vs in front of it
@@ -215,9 +244,10 @@ void main(){
     // Approximate aperture area normalization, including polygon area.
     float polygon=blades>2.5?sin(6.2831853/blades)*blades/6.2831853:1.0;
     float norm=mix(polygon,1.0,roundness);
-    float w=area*cover*shade/(radius*radius*max(norm,0.4));
+    // An oval has 1/squeeze of the circle's area, so each covered sample counts more.
+    float w=area*cover*shade*squeeze/(radius*radius*max(norm,0.4));
     localAcc+=vec4(col,1.0)*w*same;
-    localCov+=area*cover/(radius*radius*max(norm,0.4))*same;
+    localCov+=area*cover*squeeze/(radius*radius*max(norm,0.4))*same;
     fgAcc+=vec4(col,1.0)*w*front*smoothstep(0.5,1.5,cs);
     // Approximate unavailable background behind a defocused near edge.
     float fillR=max(c0,radius);
@@ -247,8 +277,8 @@ void main(){
 // Focus peaking: where the photo has fine detail and the pixel is in focus,
 // paint it red, like the peaking overlay on a mirrorless camera.
 const COMP_FS = COMMON + `
-uniform sampler2D img, dep, blur, small;
-uniform float maxR, focus, peak, haze, fade;   // maxR in output pixels, peak and fade 0 or 1
+uniform sampler2D img, dep, blur, small, spec;
+uniform float maxR, focus, peak, haze, fade, streak;   // maxR in output pixels, peak and fade 0 or 1
 uniform vec2 band, px;             // px = one output pixel in uv units
 float luma(vec2 p){ return dot(texture2D(img, p).rgb, vec3(0.299, 0.587, 0.114)); }
 void main(){
@@ -271,6 +301,11 @@ void main(){
     // to a bright sky gets a soft halo instead of being washed over.
     float gl = dot(g, vec3(0.299, 0.587, 0.114));
     lc = lc * (1.0 - 0.15 * haze) + g * haze * 1.2 * smoothstep(0.35, 0.9, gl);
+  }
+  if (streak > 0.0) {
+    // Anamorphic flare: the streak texture (see STREAK_FS), tinted blue like
+    // the coatings on cinema anamorphics, added as light.
+    lc += streak * 0.3 * texture2D(spec, t).r * vec3(0.35, 0.6, 1.0);
   }
   vec3 col = pow(clamp(lc,0.0,1.0),vec3(1.0/2.2));
   if (fade > 0.5) {
@@ -309,6 +344,7 @@ export class Bokeh {
     this.refine = this.program(REFINE_FS);
     this.specP = this.program(SPEC_FS);
     this.spreadP = this.program(SPREAD_FS);
+    this.streakP = this.program(STREAK_FS);
     this.fullTex = this.texture(); this.smallTex = this.texture(); this.depTex = this.texture();
   }
 
@@ -377,6 +413,9 @@ export class Bokeh {
     this.specT = this.target(bw, bh);
     this.draw(this.specP, this.maskT, { img: this.smallTex }, { res: [bw, bh] });
     this.draw(this.spreadP, this.specT, { img: this.smallTex, mask: this.maskT.tex }, { res: [bw, bh] });
+    // Streak textures for the anamorphic look, drawn in prepare().
+    this.streakA = this.target(bw, bh);
+    this.streakB = this.target(bw, bh);
 
     // Edge-aware upsampled depth, computed once here because it does not depend on focus.
     const sr = Math.min(1, REFINE_RES / Math.max(photo.width, photo.height));
@@ -418,16 +457,23 @@ export class Bokeh {
     this.draw(this.blurP, b, { img: this.specT.tex, dep: this.refT.tex, tiles: this.tiles.tex }, {
       ...common, hi: highlights, blades, roundness, rim: character.rim, rimF: character.rimF ?? character.rim,
       ring: character.ring ?? 2, swirl: character.swirl, glint: character.glint ?? 0,
+      squeeze: character.squeeze ?? 1,
     });
-    this.state = { focus, frac, haze: character.haze ?? 0 };
+    const streak = character.streak ?? 0;
+    if (streak > 0) {
+      const sr = [b.w, b.h];
+      this.draw(this.streakP, this.streakA, { src: this.specT.tex, dep: this.refT.tex }, { res: sr, stepPx: 1, fall: 16, gain: 0.25, fromAlpha: 1, focus, maxR: maxRb });
+      this.draw(this.streakP, this.streakB, { src: this.streakA.tex, dep: this.refT.tex }, { res: sr, stepPx: 24, fall: 3, gain: 0.6, fromAlpha: 0, focus, maxR: maxRb });
+    }
+    this.state = { focus, frac, haze: character.haze ?? 0, streak };
   }
 
   // Draw rows y0..y0+bandH of an outW x outH result into this.canvas (outW x bandH).
   composite(outW, outH, y0 = 0, bandH = outH, peak = false) {
     if (this.canvas.width !== outW || this.canvas.height !== bandH) { this.canvas.width = outW; this.canvas.height = bandH; }
-    const { focus, frac, haze } = this.state, fade = this.fade ? 1 : 0;
-    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex, small: this.smallTex }, {
-      focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0, haze, fade,
+    const { focus, frac, haze, streak } = this.state, fade = this.fade ? 1 : 0;
+    this.draw(this.comp, null, { img: this.fullTex, dep: this.refT.tex, blur: this.blurT.tex, small: this.smallTex, spec: this.streakB.tex }, {
+      focus, maxR: frac * Math.max(outW, outH), peak: peak ? 1 : 0, haze, fade, streak,
       band: [y0 / outH, bandH / outH], px: [1 / outW, 1 / outH],
     });
     return this.canvas;
