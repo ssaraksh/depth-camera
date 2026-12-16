@@ -143,6 +143,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 24px;
 .lensChar { margin: 0; }
 .lensChar button { font-size: 12px; padding: 6px 0; }
 .switch.small { margin-top: 10px; font-size: 13px; }
+.srcSeg + .hint { margin: 6px 0 10px; }
 
 /* No depth yet */
 #needDepth { text-align: center; }

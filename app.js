@@ -13,7 +13,11 @@ const pctx = photo.getContext('2d', { willReadFrequently: true });
 let stream = null, facing = 'environment';
 let hasPhoto = false, busy = false;
 let depth = null, dw = 0, dh = 0;                    // normalized 0..1, 1 = near
-let source = '';                                     // 'embedded' | 'ai'
+let source = '';                                     // 'embedded' | 'ai' | 'combined'
+// Every depth map this photo has, normalized 0..1 and already oriented, so the
+// user can switch between them: { d: Float32Array, w, h } or null.
+let depthMaps = { embedded: null, ai: null };
+let focusUV = [0.5, 0.5];                            // image point the focus was taken from
 // Three modes in the UI (section): photo, bokeh, depth. The Depth mode has
 // three views (depthView). `mode` is what the renderer draws:
 // 'rgb' | 'bokeh' | 'depth' | 'blend' | 'cloud'.
@@ -41,8 +45,8 @@ function toast(msg, ms = 3500) {
 function setBadge() {
   const b = $('badge');
   b.hidden = !depth;
-  b.textContent = source === 'embedded' ? 'Embedded depth' : 'AI depth';
-  b.classList.toggle('ai', source === 'ai');
+  b.textContent = { embedded: 'iPhone depth', ai: 'AI depth', combined: 'iPhone + AI depth' }[source] || 'Depth';
+  b.classList.toggle('ai', source !== 'embedded');
 }
 
 function refreshUI() {
@@ -145,6 +149,7 @@ function loadPhoto(src, w, h) {
   resetZoom();
   photoData = null;
   hasPhoto = true; depth = null; depthImg = null; bokehDirty = true;
+  depthMaps = { embedded: null, ai: null }; focusUV = [0.5, 0.5];
   stopCamera();
   view.hidden = false;
   setSection('photo');
@@ -177,6 +182,7 @@ function depthFromImage(im) {
   const normal = Math.abs(Math.log((dw / dh) / ratio));
   const turned = Math.abs(Math.log((dh / dw) / ratio));
   if (turned + 0.15 < normal) rotateDepth(1, false);
+  depthMaps.embedded = { d: depth.slice(), w: dw, h: dh };
 }
 
 function rotateDepth(turn, redraw = true) {
@@ -236,6 +242,7 @@ $('file').onchange = async e => {
         if (!looksLikeDepth(dimg, item)) throw Error('decoded image is not the depth map');
         depthFromImage(dimg);
         source = 'embedded';
+        refreshSourceButtons();
         afterDepth();
         toast(`Embedded depth found • ${dw}×${dh}`);
         return;
@@ -324,7 +331,9 @@ async function loadModel() {
   }
 }
 
-async function estimate() {
+// Run the AI model, keep its map, then show either the AI map alone or the
+// iPhone map refined by it ('combined').
+async function estimate(target = 'ai') {
   if (busy || !hasPhoto) return;
   busy = true; refreshUI();
   try {
@@ -337,33 +346,162 @@ async function estimate() {
     small.getContext('2d').drawImage(photo, 0, 0, small.width, small.height);
     const out = await m(small.toDataURL('image/jpeg', 0.92));
     const t = out.predicted_depth;
-    dh = t.dims.at(-2); dw = t.dims.at(-1);
-    setDepth(Float32Array.from(t.data));
-    source = 'ai';
+    const w = t.dims.at(-1), h = t.dims.at(-2);
+    depthMaps.ai = { d: normalize(Float32Array.from(t.data)), w, h };
+    useDepth(target === 'combined' && depthMaps.embedded ? 'combined' : 'ai');
     afterDepth();
-    toast(`AI depth ready • ${dw}×${dh}`);
+    toast(source === 'combined' ? `iPhone + AI depth ready • ${dw}×${dh}` : `AI depth ready • ${dw}×${dh}`);
   } catch (e) {
     toast('Depth estimation failed: ' + e.message, 6000);
   } finally {
     busy = false; refreshUI();
   }
 }
-$('estimate').onclick = estimate;
-$('rerun').onclick = estimate;
+$('estimate').onclick = () => estimate('ai');
+$('rerun').onclick = () => estimate(source === 'combined' ? 'combined' : 'ai');
+
+// ---------- Depth sources: iPhone, AI, or both combined ----------
+// Show one of the stored maps. 'combined' fuses them (see fuseDepth).
+function useDepth(kind) {
+  let m = depthMaps[kind];
+  if (kind === 'combined') m = fuseDepth(depthMaps.embedded, depthMaps.ai);
+  if (!m) return;
+  depth = m.d.slice(); dw = m.w; dh = m.h; source = kind;
+  depthImg = null; bokehDirty = true;
+  // Keep focus on the same spot of the picture, not the same number.
+  setFocus(sampleDepth(focusUV[0], focusUV[1]));
+  refreshSourceButtons();
+}
+
+// Average depth in a small window around an image point (u, v in 0..1).
+function sampleDepth(u, v) {
+  let sum = 0, n = 0;
+  const cx = (u * (dw - 1)) | 0, cy = (v * (dh - 1)) | 0;
+  for (let y = Math.max(0, cy - 2); y <= Math.min(dh - 1, cy + 2); y++)
+    for (let x = Math.max(0, cx - 2); x <= Math.min(dw - 1, cx + 2); x++) { sum += depth[y * dw + x]; n++; }
+  return sum / n;
+}
+
+// Fusion: the AI map is re-scaled so its values match the iPhone's distances.
+// In every neighbourhood the AI values are fitted to the iPhone values with a
+// straight line (iphone ≈ a * ai + b). The fitted a and b are then blurred a
+// lot, so they change only slowly across the picture, and applied to the AI
+// map: out = a * ai + b. Every edge in the result is an AI edge (hair, gull
+// wings, gaps in the railing), while the distances come from the iPhone.
+// A plain guided filter blurs a and b only a little, which leaves a soft ring
+// around the subject; the heavy blur avoids that.
+// Pixels where the two maps disagree a lot (the iPhone edge sits a few pixels
+// off the AI edge) are down-weighted in a second fitting pass.
+function fuseDepth(phone, ai) {
+  if (!phone || !ai) return null;
+  const W = ai.w, H = ai.h, N = W * H, I = ai.d;
+  // iPhone map resampled (bilinear) onto the AI grid.
+  const p = new Float32Array(N);
+  for (let y = 0; y < H; y++) {
+    const fy = Math.min(phone.h - 1.001, Math.max(0, (y + 0.5) * phone.h / H - 0.5)), y0 = fy | 0, ty = fy - y0;
+    for (let x = 0; x < W; x++) {
+      const fx = Math.min(phone.w - 1.001, Math.max(0, (x + 0.5) * phone.w / W - 0.5)), x0 = fx | 0, tx = fx - x0;
+      const i = y0 * phone.w + x0, d = phone.d;
+      p[y * W + x] = (d[i] * (1 - tx) + d[i + 1] * tx) * (1 - ty) + (d[i + phone.w] * (1 - tx) + d[i + phone.w + 1] * tx) * ty;
+    }
+  }
+  const r = Math.max(8, Math.round(Math.max(W, H) / 40));  // fitting window radius
+  const lambda = 2e-3;   // pulls the slope towards the whole-picture slope where the AI map is flat
+
+  // One weighted straight-line fit per pixel neighbourhood. w = per-pixel weight.
+  function fit(w) {
+    const wI = new Float32Array(N), wP = new Float32Array(N), wII = new Float32Array(N), wIP = new Float32Array(N);
+    let sw = 0, sI = 0, sP = 0, sII = 0, sIP = 0;
+    for (let i = 0; i < N; i++) {
+      const wi = w[i], x = I[i], y = p[i];
+      wI[i] = wi * x; wP[i] = wi * y; wII[i] = wi * x * x; wIP[i] = wi * x * y;
+      sw += wi; sI += wI[i]; sP += wP[i]; sII += wII[i]; sIP += wIP[i];
+    }
+    // Whole-picture slope, used as the fallback.
+    const gI = sI / sw, gP = sP / sw;
+    const gA = Math.max(0, (sIP / sw - gI * gP) / (sII / sw - gI * gI + 1e-6));
+    const mW = boxMean(w, W, H, r), mI = boxMean(wI, W, H, r), mP = boxMean(wP, W, H, r);
+    const mII = boxMean(wII, W, H, r), mIP = boxMean(wIP, W, H, r);
+    const a = new Float32Array(N), b = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      const n = mW[i] + 1e-6, xi = mI[i] / n, yi = mP[i] / n;
+      const cov = mIP[i] / n - xi * yi, vr = mII[i] / n - xi * xi;
+      // Slope stays between 0 and 4: a negative slope would mean the maps
+      // disagree about what is in front, and then the iPhone wins via b.
+      a[i] = Math.min(4, Math.max(0, (cov + lambda * gA) / (vr + lambda)));
+      b[i] = yi - a[i] * xi;
+    }
+    // Heavy blur of a and b (two box passes, about a Gaussian), so the
+    // re-scaling changes slowly and adds no edges of its own.
+    const sa = boxMean(boxMean(a, W, H, r), W, H, r), sb = boxMean(boxMean(b, W, H, r), W, H, r);
+    const q = new Float32Array(N);
+    for (let i = 0; i < N; i++) q[i] = sa[i] * I[i] + sb[i];
+    return q;
+  }
+
+  // Pass 1: every pixel counts the same.
+  let q = fit(new Float32Array(N).fill(1));
+  // Pass 2: pixels far off the first fit (misaligned edges) count much less.
+  const w = new Float32Array(N);
+  for (let i = 0; i < N; i++) { const e = (p[i] - q[i]) / 0.06; w[i] = 1 / (1 + e * e); }
+  q = fit(w);
+  for (let i = 0; i < N; i++) q[i] = Math.min(1, Math.max(0, q[i]));
+  return { d: q, w: W, h: H };
+}
+
+// Mean over a (2r+1)² window, using a summed-area table (edges use the part
+// of the window inside the image).
+function boxMean(src, W, H, r) {
+  const S = new Float64Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let row = 0;
+    for (let x = 0; x < W; x++) { row += src[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; }
+  }
+  const out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1);
+    for (let x = 0; x < W; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+      const sum = S[y1 * (W + 1) + x1] - S[y0 * (W + 1) + x1] - S[y1 * (W + 1) + x0] + S[y0 * (W + 1) + x0];
+      out[y * W + x] = sum / ((y1 - y0) * (x1 - x0));
+    }
+  }
+  return out;
+}
+
+// The iPhone / AI / Both buttons in Depth > Fix.
+function refreshSourceButtons() {
+  document.querySelectorAll('[data-src]').forEach(btn => {
+    const k = btn.dataset.src;
+    btn.classList.toggle('on', k === source);
+    btn.disabled = (k === 'embedded' || k === 'combined') && !depthMaps.embedded;
+  });
+}
+document.querySelectorAll('[data-src]').forEach(btn => btn.onclick = () => {
+  const k = btn.dataset.src;
+  if (busy || k === source) return;
+  if (k === 'embedded') { useDepth('embedded'); render(); toast('Using the iPhone depth map'); }
+  else if (!depthMaps.ai) estimate(k);                      // runs the AI first
+  else { useDepth(k); render(); toast(k === 'combined' ? 'Using iPhone + AI depth' : 'Using AI depth'); }
+  refreshUI();
+});
 
 // New depth map: stay in Bokeh or Depth if one of those is open, otherwise
 // show the map so its alignment can be checked first.
 function afterDepth() { setSection(section === 'photo' ? 'depth' : section); }
 
 // Normalize any raw map to 0..1 (both AI output and Apple disparity: larger = nearer).
-function setDepth(raw) {
+function normalize(raw) {
   let lo = Infinity, hi = -Infinity;
   for (const v of raw) if (Number.isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  const span = hi - lo || 1;
-  depth = new Float32Array(raw.length);
-  for (let i = 0; i < raw.length; i++) depth[i] = Number.isFinite(raw[i]) ? (raw[i] - lo) / span : 0;
+  const span = hi - lo || 1, out = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = Number.isFinite(raw[i]) ? (raw[i] - lo) / span : 0;
+  return out;
+}
+function setDepth(raw) {
+  depth = normalize(raw);
   depthImg = null; bokehDirty = true;
-  setFocus(depth[((dh / 2) | 0) * dw + ((dw / 2) | 0)]);   // start focused on the centre
+  setFocus(sampleDepth(focusUV[0], focusUV[1]));
 }
 
 // ---------- Depth value with user adjustments ----------
@@ -555,11 +693,8 @@ function focusTap(e) {
   if (mode !== 'bokeh' || !depth) return;
   const uv = tapToImage(e); if (!uv) return;
   // Average a small neighbourhood so a tap on an edge does not pick a stray value.
-  let sum = 0, n = 0;
-  const cx = (uv[0] * (dw - 1)) | 0, cy = (uv[1] * (dh - 1)) | 0;
-  for (let y = Math.max(0, cy - 2); y <= Math.min(dh - 1, cy + 2); y++)
-    for (let x = Math.max(0, cx - 2); x <= Math.min(dw - 1, cx + 2); x++) { sum += depth[y * dw + x]; n++; }
-  setFocus(sum / n);
+  focusUV = uv;
+  setFocus(sampleDepth(uv[0], uv[1]));
   const ring = $('focusRing');
   ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
   ring.classList.add('show'); setTimeout(() => ring.classList.remove('show'), 50);

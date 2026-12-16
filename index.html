@@ -87,8 +87,8 @@
           </div>
         </div>
         <div class="pane" data-pane="highlights" hidden>
-          <div class="slide"><span>Off</span><input id="glow" type="range" min="0" max="3" step="0.05" value="0" aria-label="Highlight boost"><span>Strong</span></div>
-          <p class="hint">Extra brightness for bright points so they bloom into discs</p>
+          <div class="slide"><span>Off</span><input id="glow" type="range" min="0" max="3" step="0.05" value="0" aria-label="Light disc brightness"><span>Bright</span></div>
+          <p class="hint">Brighter discs from lights, reflections and sparkles in the blur</p>
         </div>
         <div class="pane" data-pane="colour" hidden>
           <div class="seg"><button data-grade="none" class="on">Original</button><button data-grade="warm">Warm fade</button></div>
@@ -98,7 +98,7 @@
         <button data-pane="aperture" class="on"><b id="fOut">f/4</b>Aperture</button>
         <button data-pane="focus"><b id="focusOut">50%</b>Focus</button>
         <button data-pane="lens"><b id="lensOut">Modern</b>Lens</button>
-        <button data-pane="highlights"><b id="glowOut">Off</b>Highlights</button>
+        <button data-pane="highlights"><b id="glowOut">Off</b>Light discs</button>
         <button data-pane="colour"><b class="gradeOut">Original</b>Colour</button>
       </div>
     </div>
@@ -126,6 +126,9 @@
         </div>
         <!-- Repairs for a wrong depth map; rarely needed -->
         <div class="pane" data-pane="fix" hidden>
+          <!-- Depth source. Both = the iPhone map refined with the AI map's fine edges. -->
+          <div class="seg srcSeg"><button data-src="embedded">iPhone</button><button data-src="ai">AI</button><button data-src="combined">Both</button></div>
+          <p class="hint">Both keeps the iPhone distances and adds the AI's fine edges</p>
           <div class="seg"><button id="rotateLeft">↶ 90°</button><button id="rotateRight">↷ 90°</button><button id="mirrorDepth">Mirror</button><button id="flipDepth">Near ↔ Far</button></div>
           <p class="hint">Near ↔ Far: use it if near things come out blurred when you focus on them.</p>
           <label class="mini">Contrast <output id="contrastOut">1.00</output>

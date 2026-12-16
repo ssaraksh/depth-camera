@@ -222,15 +222,20 @@ void main(){
     float same=1.0-max(front,behind);
     vec4 src=texture2D(img,q);
     vec3 col=lin(src.rgb);
-    // Optional gentle artistic highlight expansion, disabled by default,
-    // plus the glint boost for isolated sparkles (alpha of the spec pass).
+    // Light disc brightness ("hi", the Light discs slider, 0..3).
+    // A photo stores a lamp and a white wall both as plain white, so the real
+    // brightness of highlights is lost. Out-of-focus samples near white get
+    // their light multiplied back (up to 10x at the top of the slider), and
+    // isolated sparkles (alpha of the spec pass) get a much larger boost.
+    // Only for samples that are themselves out of focus: a sharp highlight
+    // stays as it is, so in-focus faces and edges get no extra light.
     float p=max(col.r,max(col.g,col.b));
-    col *= 1.0+hi*0.15*smoothstep(0.96,1.0,p);
-    // Spread sparkle energy (alpha / 4) adds light, tinted a little by the local colour.
-    // Only for samples that are themselves out of focus: a sharp sparkle stays a
-    // small point, so in-focus faces and edges get no extra light.
     float defocus=smoothstep(4.0,10.0,cs);
-    col += (hi*6.0+glint)*defocus*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
+    // Large bright surfaces (a white bird, a sunlit wall) get only a quarter
+    // of the boost; small light points (src.a, the spread sparkle mask) get all of it.
+    col *= 1.0+hi*3.0*defocus*smoothstep(0.8,1.0,p)*mix(0.25,1.0,min(1.0,src.a*4.0));
+    // Spread sparkle energy (alpha / 4) adds light, tinted a little by the local colour.
+    col += (hi*25.0+glint)*defocus*src.a*0.25*mix(vec3(1.0),col/max(p,0.05),0.4);
     float radius=max(cs,0.65);
     vec2 pn=off/radius;
     // Anamorphic: the aperture is an upright oval, narrower by "squeeze".
